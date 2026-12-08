@@ -1,0 +1,74 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: 'requirements*.txt'
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Test
+        run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Verify release tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $appVersion = python -c "from petrocontour import __version__; print(__version__)"
+          if ($env:GITHUB_REF_NAME -cne "v$appVersion") {
+              throw "Release tag must match the application version ($appVersion)."
+          }
+      - name: Set up Inno Setup
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $source = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $compiler = Join-Path $env:RUNNER_TEMP 'inno-compiler'
+          Invoke-WebRequest -Uri $source -OutFile $setup
+          $signature = Get-AuthenticodeSignature -LiteralPath $setup
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') {
+              throw 'Inno Setup publisher signature is invalid.'
+          }
+          $flags = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/PORTABLE=1', '/CURRENTUSER')
+          $process = Start-Process -FilePath $setup -ArgumentList ($flags + @(('/DIR="{0}"' -f $compiler))) -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Inno Setup failed ($($process.ExitCode))." }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ISCC_PATH=$(Join-Path $compiler 'ISCC.exe')"
+      - name: Build the setup executable
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: .\scripts\build_windows.ps1
+      - name: Test installation and uninstall
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -LiteralPath dist -Filter '*-setup.exe' -File
+          .\scripts\test_windows_installer.ps1 -Installer $setup.FullName
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: PetroContour-windows-x64
+          path: |
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
+          if-no-files-found: error

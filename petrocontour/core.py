@@ -1,0 +1,509 @@
+"""Image coordinates, calibrated 2D measurements, and export for PetroContour."""
+
+from __future__ import annotations
+
+import csv
+import math
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Iterable, Optional, Sequence
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+
+Point = tuple[float, float]
+
+
+@dataclass(frozen=True)
+class Photo:
+    image: Image.Image
+    path: Path
+    source_size: tuple[int, int]
+    orientation: int
+
+    @property
+    def width(self) -> int:
+        return self.image.width
+
+    @property
+    def height(self) -> int:
+        return self.image.height
+
+    def source_point(self, x: float, y: float) -> Point:
+        """Map oriented-image edge coordinates back to the source raster."""
+        width, height = self.source_size
+        transforms = {
+            1: (x, y),
+            2: (width - x, y),
+            3: (width - x, height - y),
+            4: (x, height - y),
+            5: (y, x),
+            6: (y, height - x),
+            7: (width - y, height - x),
+            8: (width - y, x),
+        }
+        return transforms[self.orientation]
+
+
+def open_image(path: Path | str) -> Photo:
+    source = Path(path)
+    with Image.open(source) as image:
+        orientation = image.getexif().get(274, 1)
+        if orientation not in range(1, 9):
+            orientation = 1
+        oriented = ImageOps.exif_transpose(image).convert("RGB")
+        oriented.load()
+        return Photo(oriented, source, image.size, orientation)
+
+
+def _ring(points: Sequence[Point]) -> tuple[Point, ...]:
+    ring = tuple((float(x), float(y)) for x, y in points)
+    if len(set(ring)) < 3 or any(not math.isfinite(v) for p in ring for v in p):
+        raise ValueError("A polygon ring needs at least three distinct, finite vertices.")
+    return ring
+
+
+@dataclass(frozen=True)
+class Polygon:
+    points: Sequence[Point]
+    holes: Sequence[Sequence[Point]] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "points", _ring(self.points))
+        object.__setattr__(self, "holes", tuple(_ring(hole) for hole in self.holes))
+
+
+@dataclass(frozen=True)
+class Grain:
+    id: str
+    polygon: Polygon
+    confirmed: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("A grain needs a nonempty identifier.")
+
+
+@dataclass(frozen=True)
+class Calibration:
+    x_per_pixel: float
+    y_per_pixel: float
+    unit: str = "mm"
+
+    def __post_init__(self) -> None:
+        axes = (self.x_per_pixel, self.y_per_pixel)
+        if not all(math.isfinite(value) and value > 0 for value in axes):
+            raise ValueError("Pixel spacing must be finite and positive.")
+        if not isinstance(self.unit, str) or not self.unit.strip():
+            raise ValueError("A calibration needs a length unit.")
+        value = self.unit.strip().replace("μ", "µ")
+        object.__setattr__(self, "unit", "µm" if value.lower() == "um" else value)
+
+    @classmethod
+    def from_segment(
+        cls, start: Point, end: Point, distance: float, unit: str = "mm"
+    ) -> Calibration:
+        pixels = math.dist(start, end)
+        if not math.isfinite(pixels) or pixels <= 0:
+            raise ValueError("The scale endpoints must have a finite, nonzero separation.")
+        return cls(distance / pixels, distance / pixels, unit)
+
+
+@dataclass(frozen=True)
+class Measurement:
+    grain_id: str
+    status: str
+    area: Optional[float] = None
+    centroid_x: Optional[float] = None
+    centroid_y: Optional[float] = None
+    major: Optional[float] = None
+    minor: Optional[float] = None
+    aspect_ratio: Optional[float] = None
+    angle_deg: Optional[float] = None
+    equivalent_diameter: Optional[float] = None
+    centroid_x_px: Optional[float] = None
+    centroid_y_px: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Summary:
+    unit: str
+    roi_area: float
+    target_area: float
+    area_fraction: float
+    complete_count: int
+    edge_count: int
+    pending_count: int
+    outside_count: int
+    empty_count: int
+
+
+@dataclass(frozen=True)
+class Analysis:
+    measurements: list[Measurement]
+    summary: Summary
+    calibration: Optional[Calibration] = None
+
+
+def _fill(points: Sequence[Point], x: int, y: int, w: int, h: int) -> np.ndarray:
+    """Fill by the even-odd rule, sampling each pixel at its center."""
+    crossings = np.zeros((h, w + 1), dtype=np.uint8)
+    for start, end in zip(points, (*points[1:], points[0])):
+        if start[1] == end[1]:
+            continue
+        low, high = sorted((start[1], end[1]))
+        first = max(0, math.ceil(low - y - 0.5))
+        stop = min(h, math.ceil(high - y - 0.5))
+        if first >= stop:
+            continue
+        rows = np.arange(first, stop)
+        intersection = start[0] + (rows + y + 0.5 - start[1]) * (
+            (end[0] - start[0]) / (end[1] - start[1])
+        )
+        columns = np.ceil(np.clip(intersection - x - 0.5, 0, w)).astype(np.intp)
+        crossings[rows, columns] ^= 1
+    values = crossings[:, :-1]
+    np.bitwise_xor.accumulate(values, axis=1, out=values)
+    return values.view(np.bool_)
+
+
+def _mask(polygon: Polygon, w: int, h: int) -> tuple[int, int, np.ndarray]:
+    px, py = zip(*polygon.points)
+    x, y = max(0, math.floor(min(px))), max(0, math.floor(min(py)))
+    right, bottom = min(w, math.ceil(max(px))), min(h, math.ceil(max(py)))
+    if right <= x or bottom <= y:
+        return x, y, np.zeros((0, 0), dtype=np.bool_)
+    result = _fill(polygon.points, x, y, right - x, bottom - y)
+    for hole in polygon.holes:
+        result &= ~_fill(hole, x, y, right - x, bottom - y)
+    return x, y, result
+
+
+def _bounds_overlap(polygon: Polygon, width: int, height: int) -> bool:
+    x, y = zip(*polygon.points)
+    return max(x) > 0 and min(x) < width and max(y) > 0 and min(y) < height
+
+
+def _touches_roi_boundary(mask: np.ndarray, x: int, y: int, roi: np.ndarray) -> bool:
+    height, width = mask.shape
+    image_h, image_w = roi.shape
+    if (x == 0 and mask[:, 0].any()) or (x + width == image_w and mask[:, -1].any()):
+        return True
+    if (y == 0 and mask[0].any()) or (y + height == image_h and mask[-1].any()):
+        return True
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        left, top = max(0, -x - dx), max(0, -y - dy)
+        right = min(width, image_w - x - dx)
+        bottom = min(height, image_h - y - dy)
+        neighbors = roi[y + top + dy:y + bottom + dy, x + left + dx:x + right + dx]
+        if np.any(mask[top:bottom, left:right] & ~neighbors):
+            return True
+    return False
+
+
+def _measure(
+    grain: Grain,
+    mask: np.ndarray,
+    x: int,
+    y: int,
+    count: int,
+    scale_x: float,
+    scale_y: float,
+    edge: bool,
+) -> Measurement:
+    columns, rows = mask.sum(axis=0), mask.sum(axis=1)
+    centers_x = np.arange(mask.shape[1], dtype=float) + x + 0.5
+    centers_y = np.arange(mask.shape[0], dtype=float) + y + 0.5
+    cx = float(columns @ centers_x / count)
+    cy = float(rows @ centers_y / count)
+    area = count * scale_x * scale_y
+    common = {
+        "grain_id": grain.id, "status": "edge" if edge else "complete", "area": area,
+        "centroid_x": cx * scale_x, "centroid_y": cy * scale_y,
+        "centroid_x_px": cx, "centroid_y_px": cy,
+    }
+    if edge:
+        return Measurement(**common)
+    dx = (centers_x - cx) * scale_x
+    dy = (centers_y - cy) * scale_y
+    # Integrate rectangular pixels, including the variance within each pixel.
+    vx = columns @ (dx ** 2) / count + scale_x ** 2 / 12
+    vy = rows @ (dy ** 2) / count + scale_y ** 2 / 12
+    cov = np.einsum("i,ij,j->", dy, mask, dx, optimize=False) / count
+    values, vectors = np.linalg.eigh(((vx, cov), (cov, vy)))
+    ratio = float(math.sqrt(values[1] / values[0]))
+    angle = None
+    if not math.isclose(ratio, 1.0, rel_tol=1e-9):
+        angle = math.degrees(math.atan2(vectors[1, 1], vectors[0, 1])) % 180
+    return Measurement(
+        **common, major=2 * math.sqrt(area * ratio / math.pi),
+        minor=2 * math.sqrt(area / (math.pi * ratio)), aspect_ratio=ratio,
+        angle_deg=angle, equivalent_diameter=2 * math.sqrt(area / math.pi),
+    )
+
+
+def analyze(
+    width: int,
+    height: int,
+    grains: Iterable[Grain],
+    roi: Optional[Polygon] = None,
+    calibration: Optional[Calibration] = None,
+) -> Analysis:
+    """Measure confirmed contours in a pixel-center raster of the valid region."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Image dimensions must be positive.")
+    grain_list = list(grains)
+    if len({grain.id for grain in grain_list}) != len(grain_list):
+        raise ValueError("Grain identifiers must be unique.")
+    spacing = calibration or Calibration(1.0, 1.0, "px")
+    pixel_area = spacing.x_per_pixel * spacing.y_per_pixel
+    if roi is None:
+        valid = np.ones((height, width), dtype=np.bool_)
+    else:
+        valid = np.zeros((height, width), dtype=np.bool_)
+        rx, ry, region = _mask(roi, width, height)
+        if region.size:
+            valid[ry:ry + region.shape[0], rx:rx + region.shape[1]] = region
+    valid_count = int(np.count_nonzero(valid))
+    if not valid_count:
+        raise ValueError("The analysis region contains no image pixels.")
+
+    union = np.zeros_like(valid)
+    results = []
+    for grain in grain_list:
+        if not grain.confirmed:
+            results.append(Measurement(grain.id, "pending"))
+            continue
+        x, y, footprint = _mask(grain.polygon, width, height)
+        if not footprint.size:
+            status = "empty" if _bounds_overlap(grain.polygon, width, height) else "outside"
+            results.append(Measurement(grain.id, status))
+            continue
+        total = int(np.count_nonzero(footprint))
+        if not total:
+            results.append(Measurement(grain.id, "empty"))
+            continue
+        cropped = np.s_[y:y + footprint.shape[0], x:x + footprint.shape[1]]
+        inside = footprint & valid[cropped]
+        count = int(np.count_nonzero(inside))
+        if not count:
+            results.append(Measurement(grain.id, "outside"))
+            continue
+        union[cropped] |= inside
+        edge = count < total or _touches_roi_boundary(inside, x, y, valid)
+        results.append(_measure(
+            grain, inside, x, y, count, spacing.x_per_pixel, spacing.y_per_pixel, edge,
+        ))
+    target = int(np.count_nonzero(union))
+    counts = {status: 0 for status in ("complete", "edge", "pending", "outside", "empty")}
+    for measurement in results:
+        counts[measurement.status] += 1
+    return Analysis(results, Summary(
+        unit=spacing.unit, roi_area=valid_count * pixel_area,
+        target_area=target * pixel_area, area_fraction=target / valid_count,
+        **{f"{status}_count": count for status, count in counts.items()},
+    ), calibration)
+
+
+def _component_spans(mask: np.ndarray) -> list[tuple[int, list[tuple[int, int, int]]]]:
+    """Find four-connected components using horizontal spans."""
+    parents: list[int] = []
+
+    def find(label: int) -> int:
+        while label != parents[label]:
+            parents[label] = parents[parents[label]]
+            label = parents[label]
+        return label
+
+    spans = []
+    previous = []
+    for y, row in enumerate(mask):
+        padded = np.pad(row, (1, 1))
+        boundaries = np.flatnonzero(padded[:-1] != padded[1:]).tolist()
+        current = []
+        lower = 0
+        for left, right in zip(boundaries[::2], boundaries[1::2]):
+            while lower < len(previous) and previous[lower][1] <= left:
+                lower += 1
+            overlap = lower
+            label = len(parents)
+            parents.append(label)
+            while overlap < len(previous) and previous[overlap][0] < right:
+                old = find(previous[overlap][2])
+                new = find(label)
+                parents[max(old, new)] = min(old, new)
+                overlap += 1
+            current.append((left, right, label))
+            spans.append((y, left, right, label))
+        previous = current
+
+    grouped: dict[int, list[tuple[int, int, int]]] = {}
+    for y, left, right, label in spans:
+        grouped.setdefault(find(label), []).append((y, left, right))
+    return [(sum(right - left for _, left, right in shape), shape) for shape in grouped.values()]
+
+
+def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: float) -> Polygon:
+    top = spans[0][0]
+    bottom = spans[-1][0] + 1
+    left = min(start for _, start, _ in spans)
+    right = max(stop for _, _, stop in spans)
+    local = np.zeros((bottom - top, right - left), dtype=np.bool_)
+    for y, start, stop in spans:
+        local[y - top, start - left:stop - left] = True
+    pad = np.pad(local, 1)
+    sides = (
+        (pad[:-2, 1:-1], (0, 0), (1, 0)),
+        (pad[1:-1, 2:], (1, 0), (1, 1)),
+        (pad[2:, 1:-1], (1, 1), (0, 1)),
+        (pad[1:-1, :-2], (0, 1), (0, 0)),
+    )
+    links: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for neighbor, start, end in sides:
+        rows, columns = np.nonzero(local & ~neighbor)
+        for y, x in zip(rows.tolist(), columns.tolist()):
+            first = (x + start[0], y + start[1])
+            final = (x + end[0], y + end[1])
+            links.setdefault(first, []).append(final)
+
+    directions = {(1, 0): 0, (0, 1): 1, (-1, 0): 2, (0, -1): 3}
+    turns = {1: 0, 0: 1, 3: 2, 2: 3}
+
+    def direction(before: tuple[int, int], after: tuple[int, int]) -> int:
+        return directions[(after[0] - before[0], after[1] - before[1])]
+
+    rings = []
+    while links:
+        start = next(iter(links))
+        previous, current = start, links[start].pop()
+        if not links[start]:
+            del links[start]
+        ring = [start]
+        while current != start:
+            ring.append(current)
+            incoming = direction(previous, current)
+            next_point = min(
+                links[current], key=lambda point: turns[(direction(current, point) - incoming) % 4],
+            )
+            links[current].remove(next_point)
+            if not links[current]:
+                del links[current]
+            previous, current = current, next_point
+        shifted = ring[1:] + ring[:1]
+        area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(ring, shifted))
+        corners = [
+            ((point[0] + left) * scale_x, (point[1] + top) * scale_y)
+            for earlier, point, later in zip(ring[-1:] + ring[:-1], ring, shifted)
+            if direction(earlier, point) != direction(point, later)
+        ]
+        rings.append((abs(area), corners))
+    rings.sort(key=lambda pair: pair[0], reverse=True)
+    return Polygon(rings[0][1], [points for _, points in rings[1:]])
+
+
+def suggest_grains(
+    image: Image.Image, roi: Optional[Polygon] = None, threshold: int = 128,
+    polarity: str = "bright", min_area: float = 20, limit: int = 50,
+) -> list[Polygon]:
+    """Propose reviewable contours from grayscale threshold components.
+
+    This is an image-intensity aid. It works on a reduced preview when the
+    longest axis exceeds 960 pixels; its output uses the full image's coordinates.
+    """
+    if not 0 <= threshold <= 255 or polarity not in ("bright", "dark"):
+        raise ValueError("Choose a threshold from 0 to 255 and bright or dark polarity.")
+    if not math.isfinite(min_area) or min_area <= 0 or limit < 0:
+        raise ValueError("Minimum area must be positive and the candidate limit nonnegative.")
+    if limit == 0:
+        return []
+    grayscale = image.convert("L")
+    resampling = getattr(Image, "Resampling", Image)
+    grayscale.thumbnail((960, 960), resampling.BOX)
+    scale_x = image.width / grayscale.width
+    scale_y = image.height / grayscale.height
+    pixels = np.asarray(grayscale)
+    mask = pixels >= threshold if polarity == "bright" else pixels <= threshold
+    if roi is not None:
+        def ring_for_preview(ring: Sequence[Point]) -> list[Point]:
+            return [(x / scale_x, y / scale_y) for x, y in ring]
+
+        preview = Polygon(ring_for_preview(roi.points),
+                          [ring_for_preview(hole) for hole in roi.holes])
+        x, y, outline = _mask(preview, grayscale.width, grayscale.height)
+        allowed = np.zeros_like(mask)
+        if outline.size:
+            allowed[y:y + outline.shape[0], x:x + outline.shape[1]] = outline
+        mask &= allowed
+    components = _component_spans(mask)
+    components.sort(key=lambda component: component[0], reverse=True)
+    return [
+        _trace_spans(spans, scale_x, scale_y)
+        for count, spans in components[:limit] if count * scale_x * scale_y >= min_area
+    ]
+
+
+def _spreadsheet_text(value: str) -> str:
+    # Spreadsheet programs can interpret IDs beginning with these characters as formulas.
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
+def write_measurements(path: Path | str, analysis: Analysis) -> None:
+    columns = ["grain_id", "status", "unit"] + [f.name for f in fields(Measurement)][2:]
+    with Path(path).open("w", newline="", encoding="utf-8-sig") as output:
+        writer = csv.DictWriter(output, fieldnames=columns)
+        writer.writeheader()
+        for entry in analysis.measurements:
+            values = asdict(entry)
+            values["grain_id"] = _spreadsheet_text(entry.grain_id)
+            writer.writerow(dict(values, unit=_spreadsheet_text(analysis.summary.unit)))
+
+
+def write_summary(path: Path | str, analysis: Analysis) -> None:
+    row = asdict(analysis.summary)
+    row["unit"] = _spreadsheet_text(analysis.summary.unit)
+    row.update(
+        x_per_pixel=analysis.calibration.x_per_pixel if analysis.calibration else 1,
+        y_per_pixel=analysis.calibration.y_per_pixel if analysis.calibration else 1,
+    )
+    with Path(path).open("w", newline="", encoding="utf-8-sig") as output:
+        writer = csv.DictWriter(output, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
+
+
+def draw_overlay(
+    image: Image.Image, grains: Iterable[Grain], roi: Optional[Polygon] = None,
+    analysis: Optional[Analysis] = None,
+) -> Image.Image:
+    annotated = image.convert("RGB")
+    canvas = ImageDraw.Draw(annotated)
+    stroke = max(2, round(max(image.size) / 1400))
+    try:
+        font = ImageFont.truetype("segoeui.ttf", 4 * stroke + 6)
+    except OSError:
+        font = ImageFont.load_default()
+    measurements = {item.grain_id: item for item in analysis.measurements} if analysis else {}
+
+    def trace(polygon: Polygon, color: str) -> None:
+        for ring in (polygon.points, *polygon.holes):
+            canvas.line([*ring, ring[0]], fill=color, width=stroke)
+
+    if roi:
+        trace(roi, "#b8dbff")
+    for grain in grains:
+        entry = measurements.get(grain.id)
+        if not grain.confirmed:
+            color = "#f5ca6a"
+        elif entry and entry.status == "edge":
+            color = "#ffa385"
+        else:
+            color = "#6bf0cf"
+        trace(grain.polygon, color)
+        x, y = grain.polygon.points[0]
+        try:
+            canvas.text((x + stroke, y + stroke), grain.id, fill=color, font=font,
+                        stroke_width=1, stroke_fill="#111823")
+        except UnicodeEncodeError:
+            pass
+    return annotated

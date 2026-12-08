@@ -1,0 +1,668 @@
+"""Image-coordinate annotation canvas for the Windows desktop application."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass
+import math
+
+from PIL import Image
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QTransform,
+)
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+Point = tuple[float, float]
+Ring = tuple[Point, ...]
+
+_BACKGROUND = QColor("#121B23")
+_MINT = QColor("#65D7C0")
+_AMBER = QColor("#F2B96B")
+_CALIBRATION = QColor("#B9A6F7")
+_WHITE = QColor("#F3F5F7")
+_TILE_SIZE = 512
+_TILE_LIMIT = 72
+_PREVIEW_EDGE = 2048
+
+
+def _xy(point: QPointF) -> Point:
+    return point.x(), point.y()
+
+
+def _ring(points) -> Ring:
+    return tuple((float(x), float(y)) for x, y in points)
+
+
+def _path(exterior: Ring, holes: tuple[Ring, ...] = ()) -> QPainterPath:
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.OddEvenFill)
+    for ring in (exterior, *holes):
+        if ring:
+            path.addPolygon(QPolygonF([QPointF(*point) for point in ring]))
+            path.closeSubpath()
+    return path
+
+
+def _rgba(color: QColor, alpha: int) -> QColor:
+    color = QColor(color)
+    color.setAlpha(alpha)
+    return color
+
+
+def _pil_to_qimage(image: Image.Image) -> QImage:
+    if image.mode == "RGBA":
+        fmt, channels = QImage.Format.Format_RGBA8888, 4
+    else:
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        fmt, channels = QImage.Format.Format_RGB888, 3
+    return QImage(
+        image.tobytes(), image.width, image.height, image.width * channels, fmt
+    ).copy()
+
+
+@dataclass(frozen=True)
+class _Grain:
+    identifier: object
+    exterior: Ring
+    holes: tuple[Ring, ...]
+    path: QPainterPath
+    confirmed: bool = True
+
+
+class AnnotationCanvas(QWidget):
+    """Display an oriented image and edit annotations in its pixel coordinates.
+
+    Coordinates are continuous, with the top-left pixel occupying [0, 1] ×
+    [0, 1]. The owner commits successful edits and redraws with set_annotations.
+    """
+
+    polygon_drawn = Signal(str, object)
+    calibration_drawn = Signal(object)
+    polygon_edited = Signal(object, object)
+    selection_changed = Signal(object)
+    deletion_requested = Signal(object)
+    zoom_changed = Signal(float)
+    cursor_changed = Signal(object)
+    image_open_requested = Signal()
+    image_file_dropped = Signal(str)
+
+    _MODES = {"select", "pan", "roi", "grain", "calibrate"}
+    _HINTS = {
+        "pan": "拖动平移 · 滚轮缩放",
+        "grain": "点击添加顶点 · 双击 / Enter 闭合 · Esc 取消",
+        "roi": "沿有效分析区域描边 · 双击 / Enter 闭合",
+        "calibrate": "依次点击标尺两端",
+    }
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("annotationCanvas")
+        self.setAccessibleName("岩相图像与颗粒标注画布")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(280, 260)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+
+        self._image: QImage | Image.Image | None = None
+        self._preview: QImage | None = None
+        self._tiles: OrderedDict[tuple[int, int], QImage] = OrderedDict()
+        self._image_rect = QRectF()
+        self._zoom = 1.0
+        self._offset = QPointF()
+        self._fit_on_resize = True
+        self._mode = "select"
+        self._draft: list[Point] = []
+        self._hover: Point | None = None
+        self._roi = QPainterPath()
+        self._calibration: tuple[Point, Point] | None = None
+        self._grains: dict[object, _Grain] = {}
+        self._selected: object = None
+        self._show_labels = True
+        self._edit: tuple[object, int, list[Point]] | None = None
+        self._pan_start: QPointF | None = None
+        self._pan_offset = QPointF()
+        self._space_down = False
+        self._open_button = QRectF()
+        self._open_button_pressed = False
+
+    def set_image(self, image: QImage | Image.Image | None) -> None:
+        """Set an already oriented image, or clear the canvas with None."""
+        self.cancel_drawing()
+        self.set_annotations(None, ())
+        self._image = image
+        self._preview = None
+        self._tiles.clear()
+        self._image_rect = QRectF()
+        if isinstance(image, QImage) and image.isNull():
+            self._image = None
+        elif isinstance(image, QImage):
+            self._image_rect = QRectF(0, 0, image.width(), image.height())
+            if max(image.width(), image.height()) > _PREVIEW_EDGE:
+                self._preview = image.scaled(
+                    _PREVIEW_EDGE,
+                    _PREVIEW_EDGE,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+        elif image is not None:
+            self._image_rect = QRectF(0, 0, image.width, image.height)
+            longest = max(image.size)
+            if longest > _PREVIEW_EDGE:
+                target = tuple(max(1, round(size * _PREVIEW_EDGE / longest)) for size in image.size)
+                preview = image.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
+                self._preview = _pil_to_qimage(preview)
+            else:
+                self._image = _pil_to_qimage(image)
+
+        self._hover = None
+        self._selected = None
+        self._pan_start = None
+        self._refresh_cursor()
+        self.fit_image()
+
+    def clear_image(self) -> None:
+        self.set_image(None)
+
+    def set_annotations(self, roi, grains, calibration_line=None) -> None:
+        """Refresh polygon overlays from owner-supplied coordinate sequences."""
+        self._roi = _path(_ring(roi)) if roi is not None else QPainterPath()
+        self._grains = {}
+        for identifier, exterior, *extra in grains:
+            exterior = _ring(exterior)
+            holes = tuple(_ring(hole) for hole in extra[0]) if extra and extra[0] else ()
+            confirmed = extra[1] if len(extra) > 1 else True
+            self._grains[identifier] = _Grain(identifier, exterior, holes, _path(exterior, holes), confirmed)
+        self._calibration = (
+            _ring(calibration_line) if calibration_line is not None else None
+        )
+        if self._selected not in self._grains:
+            self._selected = None
+        self._edit = None
+        self.update()
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in self._MODES:
+            raise ValueError(f"Unknown canvas mode: {mode}")
+        if self._mode != mode:
+            self.cancel_drawing()
+            self._mode = mode
+        self._refresh_cursor()
+        self.update()
+
+    def set_selected(self, identifier) -> None:
+        self._selected = identifier
+        self._edit = None
+        self.update()
+
+    def set_show_labels(self, enabled: bool) -> None:
+        self._show_labels = enabled
+        self.update()
+
+    def cancel_drawing(self) -> None:
+        self._draft.clear()
+        self._edit = None
+        self.update()
+
+    def fit_image(self) -> None:
+        self._fit_on_resize = True
+        if self._image is not None:
+            self._zoom = self._fit_zoom()
+            self._offset = self._viewport_center() - self._image_rect.center() * self._zoom
+        else:
+            self._zoom = 1.0
+            self._offset = QPointF()
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+
+    def original_size(self) -> None:
+        self._set_zoom(1.0, self._viewport_center())
+
+    def zoom_in(self) -> None:
+        self._set_zoom(self._zoom * 1.25, self._viewport_center())
+
+    def zoom_out(self) -> None:
+        self._set_zoom(self._zoom / 1.25, self._viewport_center())
+
+    def _fit_zoom(self) -> float:
+        margin = 36
+        return min(
+            max(1, self.width() - margin) / self._image_rect.width(),
+            max(1, self.height() - margin) / self._image_rect.height(),
+            1.0,
+        )
+
+    def _viewport_center(self) -> QPointF:
+        return QPointF(self.width() / 2, self.height() / 2)
+
+    def _to_scene(self, view: QPointF) -> QPointF:
+        return (view - self._offset) / self._zoom
+
+    def _to_view(self, scene: Point) -> QPointF:
+        return self._offset + QPointF(*scene) * self._zoom
+
+    def _set_zoom(self, factor: float, anchor: QPointF) -> None:
+        if self._image is None:
+            return
+        scene_anchor = self._to_scene(anchor)
+        self._zoom = max(self._fit_zoom() / 5, min(24.0, factor))
+        self._offset = anchor - scene_anchor * self._zoom
+        self._fit_on_resize = False
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+
+    def _tile(self, x: int, y: int) -> QImage:
+        key = x, y
+        if key in self._tiles:
+            self._tiles.move_to_end(key)
+            return self._tiles[key]
+        image = self._image
+        tile = image.crop(
+            (x, y, min(x + _TILE_SIZE, image.width), min(y + _TILE_SIZE, image.height))
+        )
+        self._tiles[key] = _pil_to_qimage(tile)
+        if len(self._tiles) > _TILE_LIMIT:
+            self._tiles.popitem(last=False)
+        return self._tiles[key]
+
+    def _paint_image(self, painter: QPainter, visible: QRectF) -> None:
+        image = self._image
+        preview_zoom = self._preview.width() / self._image_rect.width() if self._preview is not None else 0
+        if self._preview is not None and self._zoom <= preview_zoom * 1.25:
+            painter.drawImage(self._image_rect, self._preview)
+        elif isinstance(image, QImage):
+            painter.drawImage(self._image_rect, image)
+        else:
+            left = max(0, math.floor(visible.left() / _TILE_SIZE) * _TILE_SIZE)
+            top = max(0, math.floor(visible.top() / _TILE_SIZE) * _TILE_SIZE)
+            for y in range(top, min(image.height, math.ceil(visible.bottom())), _TILE_SIZE):
+                for x in range(left, min(image.width, math.ceil(visible.right())), _TILE_SIZE):
+                    painter.drawImage(QPointF(x, y), self._tile(x, y))
+
+    @staticmethod
+    def _outline(color: QColor, width: float, dashed: bool = False) -> QPen:
+        pen = QPen(color, width)
+        pen.setCosmetic(True)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        if dashed:
+            pen.setStyle(Qt.PenStyle.DashLine)
+        return pen
+
+    def _paint_grain(self, painter: QPainter, grain: _Grain, selected: bool) -> None:
+        path = grain.path
+        if selected and self._edit is not None and self._edit[0] == grain.identifier:
+            path = _path(tuple(self._edit[2]), grain.holes)
+        tint = _MINT if grain.confirmed else QColor("#C7ACFA")
+        painter.setPen(self._outline(_WHITE if selected else tint, 2.4 if selected else 1.55, not grain.confirmed))
+        painter.setBrush(_rgba(tint, 51 if selected else 27))
+        painter.drawPath(path)
+
+    def _chip(
+        self,
+        painter: QPainter,
+        position: QPointF,
+        label: str,
+        foreground: QColor = _WHITE,
+        background: QColor = QColor("#273743"),
+    ) -> None:
+        font = QFont(self.font())
+        font.setPointSize(9)
+        painter.setFont(font)
+        box = QRectF(position.x(), position.y(), painter.fontMetrics().horizontalAdvance(label) + 16, 24)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(background)
+        painter.drawRoundedRect(box, 5, 5)
+        painter.setPen(foreground)
+        painter.drawText(box.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, label)
+
+    def _draw_point(self, painter: QPainter, point: QPointF, color: QColor, radius=3.0) -> None:
+        painter.setPen(QPen(QColor("#101921"), 1))
+        painter.setBrush(color)
+        painter.drawEllipse(point, radius, radius)
+
+    def _line(self, painter: QPainter, points: tuple[Point, Point]) -> None:
+        first, second = (self._to_view(point) for point in points)
+        painter.setPen(self._outline(_CALIBRATION, 2.4))
+        painter.drawLine(first, second)
+        self._draw_point(painter, first, _CALIBRATION, 4)
+        self._draw_point(painter, second, _CALIBRATION, 4)
+
+    def _paint_draft(self, painter: QPainter) -> None:
+        color = _AMBER if self._mode == "roi" else _MINT
+        if self._mode == "calibrate":
+            if self._hover is not None:
+                self._line(painter, (self._draft[0], self._hover))
+            self._draw_point(painter, self._to_view(self._draft[0]), _CALIBRATION, 4)
+            return
+        vertices = [self._to_view(point) for point in self._draft]
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(self._outline(color, 1.8))
+        painter.drawPolyline(QPolygonF(vertices))
+        if self._hover is not None:
+            painter.setPen(self._outline(color, 1.3, True))
+            next_point = self._to_view(self._hover)
+            painter.drawLine(vertices[-1], next_point)
+            if len(vertices) >= 2:
+                painter.drawLine(next_point, vertices[0])
+        for index, point in enumerate(vertices):
+            self._draw_point(painter, point, color, 4 if index == 0 else 3)
+
+    def _paint_empty(self, painter: QPainter) -> None:
+        mid = self._viewport_center()
+        emblem = QRectF(mid.x() - 28, mid.y() - 87, 56, 56)
+        painter.setPen(QPen(QColor("#34515D"), 1))
+        painter.setBrush(QColor("#1C2B35"))
+        painter.drawRoundedRect(emblem, 13, 13)
+        x, y = mid.x(), mid.y() - 59
+        painter.setPen(QPen(_MINT, 1.6))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(x - 13, y - 10, 26, 20), 4, 4)
+        painter.drawEllipse(QPointF(x + 6, y - 4), 1.7, 1.7)
+        painter.drawPolyline(QPolygonF([
+            QPointF(x - 12, y + 5), QPointF(x - 4, y - 1),
+            QPointF(x + 2, y + 5), QPointF(x + 6, y + 1), QPointF(x + 12, y + 7),
+        ]))
+
+        font = QFont(self.font())
+        font.setPointSize(16)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(_WHITE)
+        painter.drawText(QRectF(0, mid.y() - 20, self.width(), 34), Qt.AlignmentFlag.AlignCenter, "从岩相照片开始")
+        font.setPointSize(10)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(QColor("#AAB8C0"))
+        painter.drawText(QRectF(0, mid.y() + 16, self.width(), 24), Qt.AlignmentFlag.AlignCenter, "将显微照片拖入画布")
+
+        self._open_button = QRectF(mid.x() - 52, mid.y() + 57, 104, 34)
+        painter.setBrush(QColor("#4CBCAB") if self._open_button_pressed else _MINT)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(self._open_button, 6, 6)
+        painter.setPen(QColor("#102527"))
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.drawText(self._open_button, Qt.AlignmentFlag.AlignCenter, "选择照片")
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), _BACKGROUND)
+        if self._image is None:
+            self._paint_empty(painter)
+            return
+
+        visible = QRectF(self._to_scene(QPointF()), self._to_scene(QPointF(self.width(), self.height())))
+        transform = QTransform()
+        transform.translate(self._offset.x(), self._offset.y())
+        transform.scale(self._zoom, self._zoom)
+        painter.save()
+        painter.setTransform(transform)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom < 3.0)
+        self._paint_image(painter, visible)
+        if not self._roi.isEmpty():
+            painter.setPen(self._outline(_AMBER, 2, True))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self._roi)
+        selected = self._grains.get(self._selected)
+        visible_grains = (
+            grain for grain in self._grains.values() if visible.intersects(grain.path.boundingRect())
+        )
+        for grain in visible_grains:
+            if grain is not selected:
+                self._paint_grain(painter, grain, False)
+        if selected is not None:
+            self._paint_grain(painter, selected, True)
+        painter.restore()
+
+        if self._show_labels:
+            self._paint_labels(painter, visible)
+        if selected is not None and self._mode == "select":
+            points = self._edit[2] if self._edit is not None else selected.exterior
+            for point in points:
+                self._draw_point(painter, self._to_view(point), _WHITE, 3.8)
+        if self._calibration is not None:
+            self._line(painter, self._calibration)
+        if self._draft:
+            self._paint_draft(painter)
+        hint = self._HINTS.get(self._mode)
+        if hint:
+            self._chip(painter, QPointF(12, self.height() - 36), hint, QColor("#DCE7EB"))
+
+    def _paint_labels(self, painter: QPainter, visible: QRectF) -> None:
+        for grain in self._grains.values():
+            bounds = grain.path.boundingRect()
+            if not visible.intersects(bounds):
+                continue
+            if grain.identifier != self._selected and min(bounds.width(), bounds.height()) * self._zoom < 26:
+                continue
+            anchor = self._to_view(_xy(bounds.center()))
+            self._chip(
+                painter, anchor + QPointF(6, 6), str(grain.identifier),
+                _MINT if grain.confirmed else QColor("#C7ACFA"), QColor("#172F35"),
+            )
+
+    def _refresh_cursor(self, view: QPointF | None = None) -> None:
+        if self._image is None:
+            cursor = (Qt.CursorShape.PointingHandCursor
+                      if view is not None and self._open_button.contains(view)
+                      else Qt.CursorShape.ArrowCursor)
+        elif self._pan_start is not None:
+            cursor = Qt.CursorShape.ClosedHandCursor
+        elif self._mode == "pan" or self._space_down:
+            cursor = Qt.CursorShape.OpenHandCursor
+        elif self._mode == "select":
+            cursor = (Qt.CursorShape.PointingHandCursor
+                      if view is not None and self._vertex_at(view) is not None
+                      else Qt.CursorShape.ArrowCursor)
+        else:
+            cursor = Qt.CursorShape.CrossCursor
+        self.setCursor(cursor)
+
+    def _vertex_at(self, view: QPointF) -> int | None:
+        grain = self._grains.get(self._selected)
+        if grain is None:
+            return None
+        return next(
+            (i for i, point in enumerate(grain.exterior) if (self._to_view(point) - view).manhattanLength() <= 9),
+            None,
+        )
+
+    def _find_grain(self, scene: QPointF):
+        return next(
+            (grain.identifier for grain in reversed(self._grains.values()) if grain.path.contains(scene)),
+            None,
+        )
+
+    def _add_draft_point(self, point: Point) -> None:
+        if not self._draft or (self._to_view(point) - self._to_view(self._draft[-1])).manhattanLength() > 3.5:
+            self._draft.append(point)
+        self.update()
+
+    def _finish_polygon(self) -> bool:
+        if len(self._draft) < 3:
+            return False
+        points = tuple(self._draft)
+        twice_area = abs(sum(x * yy - xx * y for (x, y), (xx, yy) in zip(points, (*points[1:], points[0]))))
+        if twice_area < 1e-8:
+            return False
+        self._draft.clear()
+        self.polygon_drawn.emit(self._mode, points)
+        self.update()
+        return True
+
+    def mousePressEvent(self, event) -> None:
+        view = event.position()
+        button = event.button()
+        if self._image is None:
+            self._open_button_pressed = button == Qt.MouseButton.LeftButton and self._open_button.contains(view)
+            self.update()
+            return
+
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if button == Qt.MouseButton.MiddleButton or (
+            button == Qt.MouseButton.LeftButton and (self._mode == "pan" or self._space_down)
+        ):
+            self._pan_start = view
+            self._pan_offset = self._offset
+            self._refresh_cursor()
+            return
+        if button == Qt.MouseButton.RightButton and self._draft:
+            self._draft.pop()
+            self.update()
+            return
+        if button != Qt.MouseButton.LeftButton:
+            return
+        scene = self._to_scene(view)
+        if self._mode == "select":
+            vertex = self._vertex_at(view)
+            if vertex is not None:
+                grain = self._grains[self._selected]
+                self._edit = grain.identifier, vertex, list(grain.exterior)
+            else:
+                self._selected = self._find_grain(scene)
+                self.selection_changed.emit(self._selected)
+                self.update()
+        elif self._image_rect.contains(scene):
+            if self._mode == "calibrate" and self._draft:
+                if (self._to_view(self._draft[0]) - view).manhattanLength() > 3.5:
+                    points = self._draft[0], _xy(scene)
+                    self._draft.clear()
+                    self.calibration_drawn.emit(points)
+                    self.update()
+            elif self._mode in {"roi", "grain"} and len(self._draft) >= 3 and (
+                self._to_view(self._draft[0]) - view
+            ).manhattanLength() <= 10:
+                self._finish_polygon()
+            else:
+                self._add_draft_point(_xy(scene))
+
+    def mouseMoveEvent(self, event) -> None:
+        view = event.position()
+        if self._image is None:
+            self._refresh_cursor(view)
+            return
+        if self._pan_start is not None:
+            self._offset = self._pan_offset + view - self._pan_start
+            self._fit_on_resize = False
+        scene = self._to_scene(view)
+        self._hover = _xy(scene) if self._image_rect.contains(scene) else None
+        self.cursor_changed.emit(self._hover)
+        if self._edit is not None:
+            _, vertex, points = self._edit
+            points[vertex] = (
+                min(max(0.0, scene.x()), self._image_rect.width()),
+                min(max(0.0, scene.y()), self._image_rect.height()),
+            )
+        self._refresh_cursor(view)
+        if self._draft or self._edit is not None or self._pan_start is not None:
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._image is None:
+            if self._open_button_pressed:
+                self._open_button_pressed = False
+                self.update()
+                if self._open_button.contains(event.position()):
+                    self.image_open_requested.emit()
+            return
+        if self._pan_start is not None and event.button() in {
+            Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton
+        }:
+            self._pan_start = None
+            self._refresh_cursor(event.position())
+        if self._edit is not None and event.button() == Qt.MouseButton.LeftButton:
+            identifier, _, points = self._edit
+            self._edit = None
+            grain = self._grains.get(identifier)
+            if grain is not None and tuple(points) != grain.exterior:
+                self.polygon_edited.emit(identifier, tuple(points))
+            self.update()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if (event.button() == Qt.MouseButton.LeftButton and self._mode in {"roi", "grain"}
+                and len(self._draft) >= 2):
+            if self._image is not None and self._image_rect.contains(self._to_scene(event.position())):
+                self._add_draft_point(_xy(self._to_scene(event.position())))
+                self._finish_polygon()
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if self._image is not None and delta:
+            self._set_zoom(self._zoom * (1.18 ** (delta / 120)), event.position())
+            event.accept()
+        else:
+            event.ignore()
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_Space and self._image is not None:
+            self._space_down = True
+            self._refresh_cursor()
+        elif key == Qt.Key.Key_Escape:
+            self.cancel_drawing()
+        elif key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            if self._image is None:
+                self.image_open_requested.emit()
+            elif self._mode in {"roi", "grain"}:
+                self._finish_polygon()
+        elif key == Qt.Key.Key_Backspace and self._draft:
+            self._draft.pop()
+            self.update()
+        elif key == Qt.Key.Key_Delete and self._selected is not None:
+            self.deletion_requested.emit(self._selected)
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            self._space_down = False
+            self._refresh_cursor()
+            event.accept()
+        else:
+            super().keyReleaseEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        if self._image is not None:
+            if self._fit_on_resize:
+                self.fit_image()
+            elif event.oldSize().isValid():
+                self._offset += QPointF(
+                    (event.size().width() - event.oldSize().width()) / 2,
+                    (event.size().height() - event.oldSize().height()) / 2,
+                )
+        super().resizeEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover = None
+        self.cursor_changed.emit(None)
+        if self._draft:
+            self.update()
+        super().leaveEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._space_down = False
+        self._pan_start = None
+        self._refresh_cursor()
+        super().focusOutEvent(event)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        source = next((url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()), "")
+        if source:
+            self.image_file_dropped.emit(source)
+            event.acceptProposedAction()

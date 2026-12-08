@@ -1,1 +1,46 @@
 # PetroContour
+
+PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量工作台。导入显微照片，标定比例尺，圈定有效区域，逐颗勾画或复核轮廓，再导出可以回查原图的测量与统计结果。
+
+## 安装与使用
+
+1. 从 [GitHub Releases](https://github.com/XiangZhouforGeology/PetroContour/releases) 下载 Windows x64 安装程序。按安装向导完成安装，从开始菜单启动 **PetroContour**。
+2. 导入 JPG、PNG、TIFF 或 BMP，或使用程序内置的正交偏光橄榄玄武岩照片体验流程。
+3. 设置样品编号、目标矿物与观测方式。用两个端点标定比例尺，或输入设备的 X/Y 像素间距。缺少尺度时使用像素单位。
+4. 圈定有效区域。沿颗粒边界点击，按 Enter 或双击闭合。选中已有颗粒后可拖动顶点修订。灰度阈值工具生成待复核候选，逐颗确认后纳入统计。
+5. 保存 `.pcproj` 以继续编辑，或导出 ZIP，内含逐颗 CSV、区域汇总 CSV、全分辨率叠加 PNG 和保存轮廓、校准及原图校验值的 JSON。
+
+在 Windows 的**设置 → 应用 → 已安装的应用**卸载 PetroContour。软件按当前用户安装。用户保存到研究目录的原图、项目和导出结果保留在原目录中。
+
+## 测量口径
+
+- 颗粒以填充轮廓的二阶中心矩和等面积约束测量椭圆长轴、短轴及长轴方位。角度从显示图像的 x 轴起顺时针量取，按 180° 周期报告。
+- 完整颗粒参与粒径与方向统计。触边颗粒单独计数，落在有效区域内的可见部分参与面积占比。面积占比使用已确认目标的并集面积，重叠像素只计一次。
+- CSV 区分待复核、区外、触边和退化轮廓。示例照片的轮廓用于演示工作流。阈值候选依赖图像对比度和人工确认。
+- 大图以缩略预览和分块显示，测量与导出仍使用原始分辨率。保存后的坐标对应应用 EXIF 方向的原图像素，通过项目中的来源尺寸和方向可追溯。
+
+## 开发与复现
+
+Windows 10/11 x64，Python 3.12，PowerShell。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe run_petrocontour.py --demo
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe run_petrocontour.py --smoke
+```
+
+使用 [Inno Setup](https://jrsoftware.org/isdl.php) 编译安装包。在本机脚本找不到 ISCC 时，可用 `-Iscc` 传入编译器路径。
+
+```powershell
+.\scripts\build_windows.ps1 -Python .\.venv\Scripts\python.exe
+.\scripts\test_windows_installer.ps1 -Installer .\dist\PetroContour-0.1.0-windows-x64-setup.exe
+```
+
+仓库从主分支提交运行 Windows 单元测试。从版本标签构建安装程序，并验证安装、启动、升级和卸载。研究数据与程序版本共同记录在复核报告中。
+
+- [测试与复核口径](docs/VALIDATION.md)
+- [版本与工作计划](docs/ROADMAP.md)
+- [变更记录](CHANGELOG.md)
+- [第三方组件与演示数据来源](THIRD_PARTY_NOTICES.md)

@@ -1,0 +1,206 @@
+"""Versioned, atomically saved records for a single oriented source photo."""
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements, write_summary
+
+
+class ProjectError(ValueError):
+    """The project file cannot be opened or contains invalid data."""
+
+
+@dataclass
+class Project:
+    image_path: Path
+    sha256: str = ""
+    image_size: tuple = ()
+    source_size: tuple = ()
+    orientation: int = 1
+    specimen: str = ""
+    target: str = ""
+    illumination: str = ""
+    notes: str = ""
+    roi: Polygon | None = None
+    grains: list[Grain] = field(default_factory=list)
+    calibration: Calibration | None = None
+    calibration_line: tuple | None = None
+    next_id: int = 1
+
+    def add_grain(self, polygon: Polygon, confirmed: bool = True) -> Grain:
+        grain = Grain(f"G{self.next_id:04d}", polygon, confirmed)
+        self.next_id += 1
+        self.grains.append(grain)
+        return grain
+
+
+def photo_sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _polygon_dict(polygon):
+    if polygon is None:
+        return None
+    return {"points": polygon.points, "holes": polygon.holes}
+
+
+def save_project(path: Path, project: Project) -> None:
+    path = path.resolve()
+    try:
+        image_path = os.path.relpath(project.image_path.resolve(), path.parent)
+    except ValueError:
+        image_path = str(project.image_path.resolve())
+    calibration = project.calibration
+    record = {
+        "schema_version": 1,
+        "image": {
+            "path": image_path,
+            "sha256": project.sha256,
+            "oriented_size": project.image_size,
+            "source_size": project.source_size,
+            "exif_orientation": project.orientation,
+        },
+        "specimen": project.specimen,
+        "target": project.target,
+        "illumination": project.illumination,
+        "notes": project.notes,
+        "roi": _polygon_dict(project.roi),
+        "grains": [
+            {"id": grain.id, "polygon": _polygon_dict(grain.polygon), "confirmed": grain.confirmed}
+            for grain in project.grains
+        ],
+        "calibration": (
+            {
+                "x_per_pixel": calibration.x_per_pixel,
+                "y_per_pixel": calibration.y_per_pixel,
+                "unit": calibration.unit,
+                "line": project.calibration_line,
+            } if calibration else None
+        ),
+        "next_id": project.next_id,
+    }
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".petrocontour-", delete=False
+        ) as file:
+            temporary = Path(file.name)
+            json.dump(record, file, ensure_ascii=False, indent=2, allow_nan=False)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _points(vertices, minimum=3):
+    points = tuple((float(x), float(y)) for x, y in vertices)
+    if len(points) < minimum or any(not math.isfinite(v) for p in points for v in p):
+        raise ProjectError("轮廓或标定线坐标无效。")
+    return points
+
+
+def _polygon(record):
+    if record is None:
+        return None
+    return Polygon(_points(record["points"]), tuple(_points(hole) for hole in record.get("holes", ())))
+
+
+def load_project(path: Path) -> Project:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8-sig"))
+        if record["schema_version"] != 1:
+            raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
+        image = record["image"]
+        source = (path.resolve().parent / image["path"]).resolve()
+        oriented_size = tuple(image.get("oriented_size", ()))
+        source_size = tuple(image.get("source_size", ()))
+        for size in (oriented_size, source_size):
+            if size and (len(size) != 2 or any(type(n) is not int or n < 1 for n in size)):
+                raise ProjectError("项目中的原图尺寸无效。")
+        orientation = int(image.get("exif_orientation", 1))
+        if not 1 <= orientation <= 8:
+            raise ProjectError("项目中的图像方向无效。")
+        project = Project(
+            image_path=source, sha256=str(image.get("sha256", "")), image_size=oriented_size,
+            source_size=source_size, orientation=orientation, specimen=str(record.get("specimen", "")),
+            target=str(record.get("target", "")), illumination=str(record.get("illumination", "")),
+            notes=str(record.get("notes", "")), roi=_polygon(record.get("roi")),
+        )
+        identifiers = set()
+        for item in record.get("grains", ()):
+            grain_id = item["id"]
+            polygon = _polygon(item["polygon"])
+            confirmed = item.get("confirmed", True)
+            if not isinstance(grain_id, str) or not grain_id or grain_id in identifiers:
+                raise ProjectError("项目中有无效或重复的颗粒编号。")
+            if polygon is None or type(confirmed) is not bool:
+                raise ProjectError("项目中有无效的颗粒记录。")
+            identifiers.add(grain_id)
+            project.grains.append(Grain(grain_id, polygon, confirmed))
+        existing_ids = (int(key[1:]) for key in identifiers if key.startswith("G") and key[1:].isdigit())
+        project.next_id = max(1, int(record.get("next_id", 1)), max(existing_ids, default=0) + 1)
+        data = record.get("calibration")
+        if data is not None:
+            project.calibration = Calibration(float(data["x_per_pixel"]), float(data["y_per_pixel"]), data["unit"])
+            if data.get("line"):
+                project.calibration_line = _points(data["line"], minimum=2)
+                if len(project.calibration_line) != 2:
+                    raise ProjectError("项目中的标定线需要两个端点。")
+        return project
+    except ProjectError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        raise ProjectError(f"无法读取项目：{error}") from error
+
+
+def export_analysis(path, project, image, analysis):
+    path = Path(path).resolve()
+    with TemporaryDirectory(prefix=".petrocontour-export-", dir=path.parent) as directory:
+        folder = Path(directory)
+        write_measurements(folder / "颗粒测量.csv", analysis)
+        write_summary(folder / "区域汇总.csv", analysis)
+        draw_overlay(image, project.grains, project.roi, analysis).save(folder / "轮廓叠加.png")
+        calibration = project.calibration
+        provenance = {
+            "schema_version": 1,
+            "coordinate_space": "EXIF-oriented source image pixel edges, origin top left",
+            "angle_convention": "clockwise from +x, axial angle in [0, 180)",
+            "size_definition": "equal-area ellipse from filled-region second moments",
+            "source_image": project.image_path.name,
+            "source_sha256": project.sha256,
+            "oriented_size": project.image_size,
+            "source_size": project.source_size,
+            "exif_orientation": project.orientation,
+            "specimen": project.specimen,
+            "target": project.target,
+            "illumination": project.illumination,
+            "notes": project.notes,
+            "calibration": (
+                {"unit": calibration.unit, "x_per_pixel": calibration.x_per_pixel,
+                 "y_per_pixel": calibration.y_per_pixel, "line": project.calibration_line}
+                if calibration else None
+            ),
+            "roi": _polygon_dict(project.roi),
+            "grains": [
+                {"id": grain.id, "confirmed": grain.confirmed, "polygon": _polygon_dict(grain.polygon)}
+                for grain in project.grains
+            ],
+        }
+        info = folder / "轮廓与分析元数据.json"
+        info.write_text(json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        archive = folder / "results.zip"
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=3) as output:
+            for file in sorted(folder.iterdir()):
+                if file != archive:
+                    output.write(file, file.name)
+        archive.replace(path)
