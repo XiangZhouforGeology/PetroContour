@@ -168,3 +168,11 @@ def test_local_pl29_review_replays_measured_typical_cases():
         assert results[key].area / scale_area == pytest.approx(count)
     major = sorted((m.major for m in results.values() if m.major), reverse=True)
     assert sum(major[:4]) / 4 == pytest.approx(1.4828201675834807)
+    provenance = baseline["provenance"]
+    (a, b, _), (c, d, _) = provenance["mapping_matrix_panel_crop_to_panorama_px"]
+    equivalent = math.ceil(provenance["grain_method"]["min_area_source_px"] * abs(a * d - b * c))
+    assert equivalent == 577
+    assert sum(
+        m.status == "complete" and round(m.area / scale_area) >= equivalent
+        for m in results.values()
+    ) == 696
