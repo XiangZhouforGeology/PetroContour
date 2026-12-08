@@ -27,6 +27,19 @@ jobs:
           cache-dependency-path: 'requirements*.txt'
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Configure the ImageJ parity fixture
+        shell: pwsh
+        run: |
+          $java = Join-Path $env:JAVA_HOME_21_X64 'bin/java.exe'
+          $jar = Join-Path $env:RUNNER_TEMP 'imagej-1.54g.jar'
+          $source = 'https://sites.imagej.net/Fiji/jars/ij-1.54g.jar-20241021013427'
+          $expected = '2D5CEBE89B2B99FAADD9E9700D7358EFAA9CDEFEA307D043F5AC1AF8DCDE86ED'
+          if (-not (Test-Path -LiteralPath $java -PathType Leaf)) { throw 'The runner JDK is missing.' }
+          Invoke-WebRequest -Uri $source -OutFile $jar
+          if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -ne $expected) {
+              throw 'ImageJ parity fixture SHA-256 mismatch.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value @("PETROCONTOUR_IMAGEJ_JAVA=$java", "PETROCONTOUR_IMAGEJ_JAR=$jar")
       - name: Test
         run: python -m pytest -q
         env:
