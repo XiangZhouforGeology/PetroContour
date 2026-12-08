@@ -35,3 +35,17 @@ $env:PETROCONTOUR_IMAGEJ_JAVA = "路径\java.exe"
 $env:PETROCONTOUR_IMAGEJ_JAR = "路径\ij.jar"
 python -m pytest -q
 ```
+
+### 原图轮廓复核
+
+在同一原图上，将有可见基质分隔的粘连轮廓拆成独立对象。保留原轮廓中可见边界，只有原图明确显示基质的窄条才从面积中去除。小颗粒先在 ROI 内筛选与已有轮廓分开的紧凑光学域，再用原图放大复核。颜色、形态或边界有歧义的候选保留供人工判断。
+
+```powershell
+python -m scripts.review_pl29 apply "PL29轮廓.json" "大颗粒复核.json" "上半区小颗粒复核.json" "下半区小颗粒复核.json" --output "PL29复核轮廓.json"
+python -m scripts.validate_pl29 "image Panorama.jpg" "PL29复核轮廓.json" --java "路径\java.exe" --ij-jar "路径\ij.jar" --output "PL29复核结果"
+python -m scripts.review_pl29 compare "PL29结果\pl29-validation.json" "PL29复核结果\pl29-validation.json" --output "PL29复核差异.csv"
+```
+
+比较前核对原图、ROI 几何校验值、标尺、有效像素数和计数规则。逐项报告相对表 2 的绝对差缩小或增大了多少。新增回归覆盖细桥移除、保面积拆分、补录小颗粒、去重、触边和两套引擎的测量对照。公开 CI 使用合成案例。
+
+私有数据包的“轮廓与复核”目录可用于复跑真实案例。将 `PETROCONTOUR_PL29_REVIEW` 指向该目录，然后运行 `python -m pytest -q tests/test_pl29_review.py`。它核查实拍案例 P0530 拆分后的三个掩膜、补查小颗粒 N0252 和 S0001，以及本轮固定区域的汇总结果。

@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import csv
 from dataclasses import asdict, replace
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -249,11 +250,15 @@ def run(photo_path, shapes_path, java, ij_jar, output, raw_candidates=False):
     grains = [Grain(g["id"], _polygon(g["polygon"]), g["confirmed"]) for g in record["grains"]]
     calibration = Calibration.from_segment(*SCALE_LINES["lower"], 1.0, "mm")
     analysis = analyze(photo.width, photo.height, grains, roi, calibration)
+    reviewed = "review" in record
+    note = (
+        "在原图上复核部分轮廓。项目沿用图版回配准的分析区、原图比例尺和触边规则。"
+        if reviewed else "图版轮廓为回配准的测量输入，来源作者逐颗原始矢量未提供。"
+    )
     project = Project(
         photo.path, photo_hash, photo.image.size, photo.source_size, photo.orientation,
-        specimen="PL29", target="图 9 恢复的橄榄石轮廓", notes=(
-            "图版轮廓为回配准的测量输入，来源作者逐颗原始矢量未提供。"
-        ), roi=roi, grains=grains, calibration=calibration, calibration_line=SCALE_LINES["lower"],
+        specimen="PL29", target="原图复核的候选颗粒轮廓" if reviewed else "图 9 恢复的橄榄石轮廓",
+        notes=note, roi=roi, grains=grains, calibration=calibration, calibration_line=SCALE_LINES["lower"],
     )
     save_project(output / "PL29-full.pcproj", project)
     export_analysis(output / "PetroContour-analysis.zip", project, photo.image, analysis)
@@ -284,7 +289,11 @@ def run(photo_path, shapes_path, java, ij_jar, output, raw_candidates=False):
         "study_version": "0.0.1", "source": photo.path.name, "source_sha256": photo_hash,
         "source_dimensions": photo.image.size, "attached_panorama_is_stitched": True,
         "calibration": {"known_distance_mm": 1.0, "lines": SCALE_LINES, "mm_per_px": scale},
-        "original_crop_bounds": bounds, "mask_interchange": "identical binary PNG; pixel centers and four-neighbor ROI rule",
+        "original_crop_bounds": bounds,
+        "roi_polygon_sha256": hashlib.sha256(
+            json.dumps(record["roi"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+        "mask_interchange": "identical binary PNG; pixel centers and four-neighbor ROI rule",
         "shape_source": {key: value for key, value in record.items() if key not in {"roi", "grains"}},
         "petrocontour": asdict(analysis.summary), "imagej": ij_summary,
         "pairwise": extremes, "paper_reference": PAPER_RED_REFERENCE,
