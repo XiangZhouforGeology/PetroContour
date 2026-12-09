@@ -33,6 +33,12 @@ _TILE_LIMIT = 72
 _PREVIEW_EDGE = 2048
 
 
+@dataclass(frozen=True)
+class ViewPosition:
+    center: Point
+    zoom: float
+
+
 def _xy(point: QPointF) -> Point:
     return point.x(), point.y()
 
@@ -236,6 +242,41 @@ class AnnotationCanvas(QWidget):
     def zoom_out(self) -> None:
         self._set_zoom(self._zoom / 1.25, self._viewport_center())
 
+    def view_position(self) -> ViewPosition | None:
+        if self._image is None:
+            return None
+        return ViewPosition(_xy(self._to_scene(self._viewport_center())), self._zoom)
+
+    def center_on(self, point: Point, zoom: float | None = None) -> bool:
+        """Place an oriented original-image coordinate at the viewport center."""
+        if self._image is None:
+            return False
+        zoom = self._zoom if zoom is None else zoom
+        if not all(math.isfinite(value) for value in (*point, zoom)) or zoom <= 0:
+            raise ValueError("视野坐标需为有限值，缩放倍率须大于零。")
+        self._zoom = self._bounded_zoom(zoom)
+        self._offset = self._viewport_center() - QPointF(*point) * self._zoom
+        self._fit_on_resize = False
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+        return True
+
+    def focus_polygon(self, points: Ring, *, original_scale: bool = False, padding: int = 64) -> bool:
+        """Center a particle and fit its pixel bounds with surrounding image context."""
+        if self._image is None or not points:
+            return False
+        x, y = zip(*points)
+        left, right, top, bottom = min(x), max(x), min(y), max(y)
+        center = (left + right) / 2, (top + bottom) / 2
+        zoom = 1.0 if original_scale else min(
+            max(1, self.width() - 2 * padding) / max(1, right - left),
+            max(1, self.height() - 2 * padding) / max(1, bottom - top),
+        )
+        return self.center_on(center, zoom)
+
+    def _bounded_zoom(self, factor: float) -> float:
+        return max(self._fit_zoom() / 5, min(24.0, factor))
+
     def _fit_zoom(self) -> float:
         margin = 36
         return min(
@@ -257,7 +298,7 @@ class AnnotationCanvas(QWidget):
         if self._image is None:
             return
         scene_anchor = self._to_scene(anchor)
-        self._zoom = max(self._fit_zoom() / 5, min(24.0, factor))
+        self._zoom = self._bounded_zoom(factor)
         self._offset = anchor - scene_anchor * self._zoom
         self._fit_on_resize = False
         self.zoom_changed.emit(self._zoom)

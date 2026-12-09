@@ -18,6 +18,7 @@ from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_edit import ReviewEditMixin
 from .review_queue import ReviewQueueMixin
+from .review_view import ReviewViewMixin
 from .theme import STYLESHEET
 
 
@@ -111,7 +112,7 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(ReviewEditMixin, ReviewQueueMixin, QMainWindow):
+class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -355,6 +356,8 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, QMainWindow):
         self.gray_sampling_action = action(edit, "灰度取样识别…", self.open_gray_sampling)
         edit.addSeparator()
         action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
+        self.review_workspace_menu = self.menuBar().addMenu("复核")
+        self.build_review_view_menu(self.review_workspace_menu)
         help_menu = self.menuBar().addMenu("帮助")
         action(help_menu, "打开岩相示例", self.open_demo)
         action(help_menu, "关于 PetroContour", self.about)
