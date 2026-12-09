@@ -10,6 +10,7 @@ import pytest
 
 from petrocontour.core import Photo, Polygon
 from petrocontour.project import Project
+from petrocontour.review_geometry import pixel_area
 from petrocontour.ui import MainWindow
 
 
@@ -49,3 +50,17 @@ def test_split_from_canvas_and_merge_back_are_pending_and_undoable(workbench):
     assert project.grains == [first, second]
     window.undo()
     assert project.grains == [grain]
+
+
+def test_split_band_then_merge_with_explicit_bridge_budget(workbench):
+    window, project = workbench
+    grain = project.add_grain(rectangle(30, 20, 70, 60))
+    window._select(grain.id)
+    window._start_review_cut(gap=3)
+    window._apply_review_cut(((50, 10), (50, 70)))
+    parts = tuple(project.grains)
+    assert len(parts) == 2
+    assert sum(pixel_area(g.polygon, 100, 80) for g in parts) == 37 * 40
+    window._apply_review_merge(*parts, max_gap=3)
+    assert len(project.grains) == 1
+    assert pixel_area(project.grains[0].polygon, 100, 80) == 37 * 40 + 3

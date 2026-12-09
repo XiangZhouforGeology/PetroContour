@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from petrocontour.core import Polygon, _mask
-from petrocontour.review_geometry import merge_grains, split_grain
+from petrocontour.review_geometry import merge_grains, pixel_area, split_grain
 
 
 def box(left, top, right, bottom):
@@ -67,6 +67,52 @@ class ExactEditTests(unittest.TestCase):
             merge_grains((box(2, 2, 5, 5), box(5, 5, 8, 8)), 16, 16)
         with self.assertRaisesRegex(ValueError, "分析区外"):
             merge_grains((box(2, 2, 5, 5), box(5, 2, 8, 5)), 16, 16, roi=box(3, 2, 10, 8))
+
+
+class GapAndBridgeTests(unittest.TestCase):
+    def test_gap_removes_exact_band_pixels_and_keeps_ownership(self):
+        original = box(2, 2, 11, 10)
+        pieces = split_grain(original, (6, 0), (6, 16), 16, 16, gap=2)
+        retained = np.logical_or.reduce([pixels(piece) for piece in pieces])
+        expected = pixels(original)
+        expected[:, 5:7] = False
+        np.testing.assert_array_equal(retained, expected)
+        self.assertEqual(pixel_area(original, 16, 16) - sum(pixel_area(p, 16, 16) for p in pieces), 16)
+
+    def test_invalid_or_destructive_gap_fails(self):
+        original = box(2, 2, 11, 10)
+        for gap in (-1, float("inf"), 20):
+            with self.subTest(gap=gap), self.assertRaises(ValueError):
+                split_grain(original, (6, 0), (6, 16), 16, 16, gap)
+
+    def test_bridge_adds_minimum_missing_pixels_and_keeps_all_selected_pixels(self):
+        grains = (box(2, 2, 5, 5), box(6, 2, 9, 5))
+        original = np.logical_or.reduce([pixels(p) for p in grains])
+        bridged = pixels(merge_grains(grains, 16, 16, max_gap=1))
+        self.assertTrue(np.all(bridged[original]))
+        self.assertEqual(bridged.sum() - original.sum(), 1)
+        self.assertEqual((bridged & ~original)[:, 5].sum(), 1)
+
+    def test_bridge_goes_around_excluded_grain_only_with_sufficient_budget(self):
+        selected = (box(2, 4, 3, 5), box(4, 4, 5, 5))
+        barrier = box(3, 4, 4, 5)
+        with self.assertRaisesRegex(ValueError, "间隙内无法连接"):
+            merge_grains(selected, 16, 16, 2, exclude=[barrier])
+        result = pixels(merge_grains(selected, 16, 16, 3, exclude=[barrier]))
+        self.assertFalse(np.any(result & pixels(barrier)))
+        self.assertEqual(result.sum(), 5)
+
+    def test_roi_hole_blocks_bridge_and_can_make_the_merge_impossible(self):
+        selected = (box(2, 2, 3, 3), box(4, 2, 5, 3))
+        roi = Polygon(box(1, 2, 7, 3).points, [box(3, 2, 4, 3).points])
+        with self.assertRaisesRegex(ValueError, "间隙内无法连接"):
+            merge_grains(selected, 16, 16, 15, roi)
+
+    def test_multiple_components_use_one_missing_pixel_per_bridge(self):
+        grains = (box(1, 3, 2, 4), box(3, 3, 4, 4), box(5, 3, 6, 4))
+        merged = pixels(merge_grains(grains, 16, 16, 1))
+        self.assertEqual(merged.sum(), 5)
+        self.assertTrue(merged[3, 1:6].all())
 
 
 if __name__ == "__main__":
