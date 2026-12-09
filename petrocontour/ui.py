@@ -17,6 +17,7 @@ from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_edit import ReviewEditMixin
+from .review_history import ReviewHistoryMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
 from .theme import STYLESHEET
@@ -112,7 +113,7 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
+class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -127,6 +128,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
         self.selection = None
         self.dirty = False
         self.history = []
+        self.redo_history = []
         self.tools = {}
         self.metrics = {}
         self.update_timer = QTimer(self, interval=45, singleShot=True)
@@ -346,6 +348,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
         action(file, "退出", self.close, QKeySequence.StandardKey.Quit)
         edit = self.menuBar().addMenu("分析")
         action(edit, "撤销上一步", self.undo, QKeySequence.StandardKey.Undo)
+        self.redo_action = action(edit, "恢复撤销操作", self.redo, QKeySequence.StandardKey.Redo)
         for key, (title, shortcut, _) in TOOLS.items():
             action(edit, title, lambda checked=False, mode=key: self.set_mode(mode), QKeySequence(shortcut))
         edit.addSeparator()
@@ -358,6 +361,8 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
         action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
         self.review_workspace_menu = self.menuBar().addMenu("复核")
         self.build_review_view_menu(self.review_workspace_menu)
+        self.history_action = action(self.review_workspace_menu, "编辑记录…", self._open_review_history)
+        self._sync_history_controls()
         help_menu = self.menuBar().addMenu("帮助")
         action(help_menu, "打开岩相示例", self.open_demo)
         action(help_menu, "关于 PetroContour", self.about)
@@ -484,6 +489,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
         self.project_path = path
         self.selection = None
         self.history.clear()
+        self.redo_history.clear()
         self.dirty = dirty
         self.canvas.set_image(photo.image)
         self._sync_project()
@@ -527,23 +533,6 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
             self.dirty = True
             self._title()
 
-    def _record_revision(self):
-        p = self.project
-        self.history.append((p.roi, p.grains.copy(), p.calibration, p.calibration_line, p.next_id))
-        self.history = self.history[-40:]
-        self.dirty = True
-        self._title()
-
-    def undo(self):
-        if not self.history or not self.project:
-            return
-        p = self.project
-        p.roi, p.grains, p.calibration, p.calibration_line, p.next_id = self.history.pop()
-        self.dirty = True
-        self._title()
-        self._refresh_annotations()
-        self.notice("已撤销上一步。")
-
     def _refresh_annotations(self):
         p = self.project
         if p:
@@ -556,7 +545,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
                 self.selection = None
             self.canvas.set_selected(self.selection)
             self.update_timer.start()
-        self.undo_btn.setEnabled(bool(self.history))
+        self._sync_history_controls()
 
     def _accept_polygon(self, mode, points):
         if not self.project:
@@ -572,7 +561,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
         except ValueError as error:
             self.fail("轮廓无效", error)
             return
-        self._record_revision()
+        self._record_revision("圈定有效分析区" if mode == "roi" else "描绘颗粒")
         if mode == "roi":
             self.project.roi = polygon
             self.notice("已设置有效分析区。")
@@ -590,7 +579,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
                     self.fail("轮廓无效", error)
                     self._refresh_annotations()
                     return
-                self._record_revision()
+                self._record_revision(f"修订 {grain_id} 顶点")
                 self.project.grains[i] = replace(grain, polygon=corrected)
                 self._refresh_annotations()
                 return
@@ -710,7 +699,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
             return
         for i, grain in enumerate(self.project.grains):
             if grain.id == self.selection and not grain.confirmed:
-                self._record_revision()
+                self._record_revision(f"确认 {grain.id}")
                 self.project.grains[i] = replace(grain, confirmed=True)
                 self._refresh_annotations()
                 self.notice(f"{grain.id} 已确认。")
@@ -719,7 +708,7 @@ class MainWindow(ReviewEditMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow
     def delete_grain(self, grain_id):
         if not self.project or not any(g.id == grain_id for g in self.project.grains):
             return
-        self._record_revision()
+        self._record_revision(f"删除 {grain_id}")
         self.project.grains = [g for g in self.project.grains if g.id != grain_id]
         if self.selection == grain_id:
             self.selection = None

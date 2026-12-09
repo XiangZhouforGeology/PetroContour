@@ -202,7 +202,7 @@ class ReviewEditMixin:
         )
 
     def _replace_review_grains(self, lead, removed_ids, polygons, message):
-        self._record_revision()
+        self._record_revision(message)
         project = self.project
         project.grains = [
             replace(grain, polygon=polygons[0], confirmed=False) if grain.id == lead.id else grain

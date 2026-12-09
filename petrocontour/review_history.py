@@ -1,0 +1,78 @@
+"""Undo, redo and grouped rollback for review edits."""
+
+from dataclasses import dataclass
+
+from PySide6.QtWidgets import QDialog, QListWidget
+
+from .core import Calibration, Grain, Polygon
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    roi: Polygon | None
+    grains: tuple[Grain, ...]
+    calibration: Calibration | None
+    calibration_line: tuple | None
+    next_id: int
+    selected: str | None
+
+
+@dataclass(frozen=True)
+class _Revision:
+    title: str
+    snapshot: _Snapshot
+
+
+class ReviewHistoryMixin:
+    def _snapshot(self):
+        p = self.project
+        return _Snapshot(p.roi, tuple(p.grains), p.calibration, p.calibration_line, p.next_id, self.selection)
+
+    def _record_revision(self, title="修改轮廓或分析设置"):
+        self.history.append(_Revision(title, self._snapshot()))
+        del self.history[:-40]
+        self.redo_history.clear()
+        self.dirty = True
+        self._title()
+        self._sync_history_controls()
+
+    def _restore_snapshot(self, state):
+        p = self.project
+        p.roi, p.grains = state.roi, list(state.grains)
+        p.calibration, p.calibration_line, p.next_id = state.calibration, state.calibration_line, state.next_id
+        self.selection = state.selected
+
+    def _sync_history_controls(self):
+        self.undo_btn.setEnabled(bool(self.history))
+        self.redo_action.setEnabled(bool(self.redo_history))
+        self.history_action.setEnabled(bool(self.history))
+
+    def _move_history(self, source, target, count, verb):
+        if not self.project or not 1 <= count <= len(source):
+            return
+        for _ in range(count):
+            revision = source.pop()
+            target.append(_Revision(revision.title, self._snapshot()))
+            self._restore_snapshot(revision.snapshot)
+        self.dirty = True
+        self._title()
+        self.set_mode("select")
+        self._refresh_annotations()
+        self.notice(f"已{verb} {count} 步操作。")
+
+    def undo(self):
+        self._move_history(self.history, self.redo_history, 1, "撤销")
+
+    def redo(self):
+        self._move_history(self.redo_history, self.history, 1, "恢复")
+
+    def _open_review_history(self):
+        if not self.history:
+            return
+        dialog, form = self._form("恢复到一次操作之前")
+        entries = QListWidget()
+        entries.addItems([revision.title for revision in reversed(self.history)])
+        entries.setCurrentRow(0)
+        form.addRow(entries)
+        if dialog.exec() == QDialog.DialogCode.Accepted and entries.currentRow() >= 0:
+            self._move_history(self.history, self.redo_history, entries.currentRow() + 1, "撤销")

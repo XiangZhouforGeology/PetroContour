@@ -91,3 +91,23 @@ def test_simplify_conserves_pixels_and_clip_keeps_roi_intersection(workbench):
     project.roi = rectangle(0, 0, 60, 80)
     window._clip_review_grain()
     assert pixel_area(project.grains[0].polygon, 100, 80) == 1200
+
+
+def test_grouped_history_rollback_and_redo_restore_original_selection(workbench):
+    window, project = workbench
+    grain = project.add_grain(rectangle(30, 20, 70, 60))
+    window._select(grain.id)
+    window._start_review_cut()
+    window._apply_review_cut(((50, 10), (50, 70)))
+    first, second = project.grains
+    window.delete_grain(first.id)
+    window._move_history(window.history, window.redo_history, 2, "撤销")
+    assert project.grains == [grain]
+    assert window.selection == grain.id
+    window.redo()
+    assert project.grains == [first, second]
+    window.redo()
+    assert project.grains == [second]
+    window.undo()
+    window.delete_grain(second.id)
+    assert not window.redo_history
