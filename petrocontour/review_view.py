@@ -2,7 +2,62 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout
+import json
+import math
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from PIL import Image, ImageOps, PngImagePlugin
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QInputDialog
+
+from .project import photo_sha256
+
+
+def write_particle_context_png(path, photo, grain, padding: int = 24, *, source_sha256=None):
+    """Export the oriented source pixels around one grain with its original coordinates."""
+    target = Path(path)
+    if target.resolve() == photo.path.resolve():
+        raise ValueError("请选择和原图不同的文件名。")
+    if source_sha256 and photo_sha256(photo.path) != source_sha256:
+        raise ValueError("原图内容已变化，请重新打开图像。")
+    x, y = zip(*grain.polygon.points)
+    left, top = max(0, math.floor(min(x))), max(0, math.floor(min(y)))
+    right, bottom = min(photo.width, math.ceil(max(x))), min(photo.height, math.ceil(max(y)))
+    if left >= right or top >= bottom:
+        raise ValueError("所选颗粒没有落在原图范围内。")
+    bounds = (
+        max(0, left - padding), max(0, top - padding),
+        min(photo.width, right + padding), min(photo.height, bottom + padding),
+    )
+    with Image.open(photo.path) as image:
+        oriented = ImageOps.exif_transpose(image)
+        if oriented.size != (photo.width, photo.height):
+            raise ValueError("原图尺寸已变化，请重新打开图像。")
+        crop = oriented.crop(bounds)
+    attributes = PngImagePlugin.PngInfo()
+    attributes.add_itxt("PetroContour", json.dumps({
+        "source": photo.path.name,
+        "coordinates": "EXIF-oriented source pixels",
+        "source_size_px": [photo.width, photo.height],
+        "crop_bounds_px": bounds,
+        "grain_id": grain.id,
+        "exterior_px": grain.polygon.points,
+        "holes_px": grain.polygon.holes,
+    }, ensure_ascii=False))
+    icc = crop.info.get("icc_profile")
+    with NamedTemporaryFile(dir=target.parent, prefix=".petrocontour-", suffix=".png", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            crop.save(stream, format="PNG", pnginfo=attributes, icc_profile=icc)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return bounds
 
 
 class ReviewViewMixin:
@@ -18,6 +73,9 @@ class ReviewViewMixin:
         self._review_toggle(menu, "显示轮廓填色", self.canvas.set_annotation_fills)
         self._review_toggle(menu, "显示有效区边界", self.canvas.set_roi_visible)
         self._review_toggle(menu, "显示比例尺标定线", self.canvas.set_calibration_visible)
+        menu.addSeparator()
+        menu.addAction("定位所选颗粒的顶点…", self.review_focus_vertex)
+        menu.addAction("导出所选颗粒原像素视野…", self.review_export_particle_context)
 
     @staticmethod
     def _review_toggle(menu, text, callback):
@@ -97,3 +155,44 @@ class ReviewViewMixin:
         position = bookmark[1]
         self.canvas.center_on(position.center, position.zoom)
         self.notice("已恢复记住的视野。")
+
+    def review_focus_vertex(self):
+        grain = self._review_selected_grain()
+        position = self.canvas.view_position()
+        if grain is None or position is None:
+            return
+        points = grain.polygon.points
+        nearest = min(range(len(points)), key=lambda index: math.dist(points[index], position.center))
+        number, accepted = QInputDialog.getInt(
+            self, "定位轮廓顶点", "外轮廓顶点序号，从 1 开始",
+            nearest + 1, 1, len(points), 1,
+        )
+        if accepted:
+            x, y = points[number - 1]
+            self.canvas.center_on((x, y), 4.0)
+            self.notice(f"颗粒 {grain.id} 的第 {number} 个顶点  ·  X {x:g}，Y {y:g} px")
+
+    def review_export_particle_context(self):
+        grain = self._review_selected_grain()
+        if grain is None or self.photo is None:
+            return
+        safe_id = "".join(char if char.isalnum() or char in "-_" else "_" for char in grain.id)
+        suggested = self.photo.path.parent / f"{self.photo.path.stem}-{safe_id or 'grain'}-视野.png"
+        dialog = QFileDialog(self, "导出颗粒原像素视野", str(suggested.parent), "PNG 原像素视野 (*.png)")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("png")
+        dialog.selectFile(suggested.name)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        target = Path(dialog.selectedFiles()[0])
+        if target.suffix.casefold() != ".png":
+            self.notice("请选择 .png 扩展名来保存颗粒视野。")
+            return
+        try:
+            x, y, right, bottom = write_particle_context_png(
+                target, self.photo, grain, source_sha256=self.project.sha256,
+            )
+        except (OSError, ValueError) as error:
+            self.fail("无法导出颗粒视野", error)
+            return
+        self.notice(f"已导出颗粒 {grain.id} 的 {right - x} × {bottom - y} px 原像素视野。")

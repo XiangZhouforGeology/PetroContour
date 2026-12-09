@@ -1,18 +1,21 @@
+import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PIL import Image, ImageOps
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QInputDialog, QMenu, QWidget
 
 from petrocontour.canvas import AnnotationCanvas
-from petrocontour.core import Grain, Polygon
-from petrocontour.review_view import ReviewViewMixin
+from petrocontour.core import Grain, Polygon, open_image
+from petrocontour.review_view import ReviewViewMixin, write_particle_context_png
 
 
 class _ReviewHost(ReviewViewMixin, QWidget):
@@ -142,3 +145,46 @@ class ReviewViewTest(unittest.TestCase):
         self.assertTrue(any(just_roi.pixelColor(point).name() != "#202020" for point in roi_points))
         self.assertFalse(self.canvas._roi.isEmpty())
         self.assertEqual(self.canvas._calibration, calibration)
+
+    def test_center_on_exact_selected_vertex(self):
+        with patch.object(QInputDialog, "getInt", return_value=(2, True)):
+            self.host.review_focus_vertex()
+        self.assertEqual(self.canvas.view_position().center, (300, 100))
+        self.assertEqual(self.canvas.view_position().zoom, 4.0)
+        self.assertIn("第 2 个顶点", self.host.messages[-1])
+
+    def test_crop_preserves_oriented_original_pixels_and_particle_metadata(self):
+        with TemporaryDirectory() as folder:
+            source, target = (Path(folder) / name for name in ("原图.tif", "视野.png"))
+            image = Image.new("RGB", (30, 40))
+            image.putdata([(x % 30, x // 30, x % 251) for x in range(1200)])
+            orientation = Image.Exif()
+            orientation[274] = 6
+            image.save(source, exif=orientation)
+            photo = open_image(source)
+            grain = Grain("A1", Polygon(((0, 1), (3, 1), (3, 4), (0, 4))))
+            bounds = write_particle_context_png(target, photo, grain, padding=2)
+            self.assertEqual(bounds, (0, 0, 5, 6))
+            with Image.open(target) as result, Image.open(source) as original:
+                self.assertEqual(result.tobytes(), ImageOps.exif_transpose(original).crop(bounds).tobytes())
+                self.assertEqual(result.size, (5, 6))
+                metadata = json.loads(result.info["PetroContour"])
+                self.assertEqual(metadata["source"], source.name)
+                self.assertEqual(metadata["grain_id"], "A1")
+                self.assertEqual(metadata["crop_bounds_px"], list(bounds))
+            with self.assertRaises(ValueError):
+                write_particle_context_png(source, photo, grain)
+
+    def test_crop_keeps_native_16_bit_values(self):
+        with TemporaryDirectory() as folder:
+            source, target = (Path(folder) / name for name in ("原图.tif", "视野.png"))
+            image = Image.new("I;16", (4, 4))
+            image.putpixel((1, 1), 32167)
+            image.save(source)
+            photo = open_image(source)
+            grain = Grain("A1", Polygon(((1, 1), (3, 1), (3, 3), (1, 3))))
+            write_particle_context_png(target, photo, grain, padding=0)
+            with Image.open(target) as result:
+                self.assertEqual(result.getpixel((0, 0)), 32167)
+            with self.assertRaisesRegex(ValueError, "内容已变化"):
+                write_particle_context_png(target, photo, grain, source_sha256="different-image")
