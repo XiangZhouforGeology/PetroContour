@@ -1,8 +1,9 @@
 """Particle table views that leave the original image annotations intact."""
 
+from dataclasses import replace
 import math
 
-from PySide6.QtCore import QLocale, QSignalBlocker, Qt
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QLocale, QSignalBlocker, Qt
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem
 
@@ -13,6 +14,7 @@ class ReviewQueueMixin:
         self._review_status_labels = status_labels
         self._review_rows_by_id = {}
         self._review_pending_ids = []
+        self._review_selection_project = None
 
         filters = QHBoxLayout()
         self.review_status = QComboBox(self)
@@ -60,6 +62,20 @@ class ReviewQueueMixin:
         self.review_next.clicked.connect(lambda: self._navigate_pending(1))
         self.review_confirm_advance.clicked.connect(self._confirm_and_advance)
         layout.addLayout(navigation)
+
+        batch = QHBoxLayout()
+        self.review_select_visible = QPushButton("全选筛选结果", self)
+        self.review_batch_confirm = QPushButton("批量确认", self)
+        self.review_batch_delete = QPushButton("批量删除", self)
+        for widget in (self.review_select_visible, self.review_batch_confirm, self.review_batch_delete):
+            widget.setEnabled(False)
+            batch.addWidget(widget)
+        batch.addStretch(1)
+        self.grain_table.setSelectionMode(self.grain_table.SelectionMode.ExtendedSelection)
+        self.review_select_visible.clicked.connect(self.grain_table.selectAll)
+        self.review_batch_confirm.clicked.connect(self._batch_confirm_review_rows)
+        self.review_batch_delete.clicked.connect(self._batch_delete_review_rows)
+        layout.addLayout(batch)
 
     def _review_area_field(self, name):
         widget = QLineEdit(self, placeholderText=name)
@@ -126,6 +142,11 @@ class ReviewQueueMixin:
         else:
             headers = ["编号", "状态", "面积", "等效径"]
         table = self.grain_table
+        project = getattr(self, "project", None)
+        selected_ids = set(self._selected_review_ids()) if project is self._review_selection_project else set()
+        self._review_selection_project = project
+        if self.selection is not None:
+            selected_ids.add(self.selection)
         self._review_rows_by_id = {m.grain_id: row for row, m in enumerate(measurements)}
         self._review_pending_ids = [m.grain_id for m in measurements if m.status == "pending"]
         with QSignalBlocker(table):
@@ -144,9 +165,16 @@ class ReviewQueueMixin:
                     item.setToolTip(value)
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     table.setItem(row, column, item)
-            selected_row = self._review_rows_by_id.get(self.selection)
-            if selected_row is not None:
-                table.selectRow(selected_row)
+            indexes = QItemSelection()
+            model = table.model()
+            for grain_id, row in self._review_rows_by_id.items():
+                if grain_id in selected_ids:
+                    indexes.select(model.index(row, 0), model.index(row, table.columnCount() - 1))
+            selection = table.selectionModel()
+            selection.select(indexes, QItemSelectionModel.SelectionFlag.Select)
+            active_row = self._review_rows_by_id.get(self.selection)
+            if active_row is not None:
+                selection.setCurrentIndex(model.index(active_row, 0), QItemSelectionModel.SelectionFlag.NoUpdate)
         self._sync_pending_controls(self.selection)
 
     def _select_review_row(self, grain_id):
@@ -160,10 +188,17 @@ class ReviewQueueMixin:
         self._sync_pending_controls(grain_id)
 
     def _review_focus_id(self):
-        rows = self.grain_table.selectionModel().selectedRows()
-        grain_id = self.grain_table.item(rows[0].row(), 0).text() if rows else None
+        selected_ids = self._selected_review_ids()
+        row = self.grain_table.currentRow()
+        active = self.grain_table.item(row, 0) if row >= 0 else None
+        grain_id = active.text() if active is not None and active.text() in selected_ids else next(iter(selected_ids), None)
         self._sync_pending_controls(grain_id)
         return grain_id
+
+    def _selected_review_ids(self):
+        table = self.grain_table
+        return [table.item(index.row(), 0).text() for index in table.selectionModel().selectedRows()
+                if table.item(index.row(), 0) is not None]
 
     def _pending_neighbour(self, anchor, direction):
         row = self._review_rows_by_id.get(anchor)
@@ -175,6 +210,10 @@ class ReviewQueueMixin:
         self.review_previous.setEnabled(self._pending_neighbour(grain_id, -1) is not None)
         self.review_next.setEnabled(self._pending_neighbour(grain_id, 1) is not None)
         self.review_confirm_advance.setEnabled(grain_id in self._review_pending_ids)
+        selected = set(self._selected_review_ids())
+        self.review_select_visible.setEnabled(bool(self._review_rows_by_id))
+        self.review_batch_confirm.setEnabled(any(grain_id in selected for grain_id in self._review_pending_ids))
+        self.review_batch_delete.setEnabled(bool(selected))
 
     def _navigate_pending(self, direction):
         grain_id = self._pending_neighbour(self.selection, direction)
@@ -196,3 +235,29 @@ class ReviewQueueMixin:
             self.notice(f"{current} 已确认，已切换到 {following}。")
         else:
             self.notice(f"{current} 已确认，当前列表没有更多待复核颗粒。")
+
+    def _apply_review_batch(self, grains, message):
+        self._record_revision()
+        self.project.grains = grains
+        self._refresh_annotations()
+        self.update_timer.stop()
+        self.recalculate()
+        self.notice(message)
+
+    def _batch_confirm_review_rows(self):
+        if not self.project:
+            return
+        selected = set(self._selected_review_ids())
+        pending = {grain.id for grain in self.project.grains if grain.id in selected and not grain.confirmed}
+        if pending:
+            grains = [replace(grain, confirmed=True) if grain.id in pending else grain for grain in self.project.grains]
+            self._apply_review_batch(grains, f"已确认 {len(pending)} 个颗粒。可撤销恢复。")
+
+    def _batch_delete_review_rows(self):
+        if not self.project:
+            return
+        selected = set(self._selected_review_ids())
+        grains = [grain for grain in self.project.grains if grain.id not in selected]
+        removed = len(self.project.grains) - len(grains)
+        if removed:
+            self._apply_review_batch(grains, f"已删除 {removed} 个颗粒。可撤销恢复。")

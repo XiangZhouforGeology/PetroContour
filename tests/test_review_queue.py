@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +6,12 @@ from PySide6.QtWidgets import QApplication, QTableWidget, QVBoxLayout, QWidget
 
 from petrocontour.core import Measurement
 from petrocontour.review_queue import ReviewQueueMixin
+
+
+@dataclass(frozen=True)
+class QueueGrain:
+    id: str
+    confirmed: bool
 
 
 class QueueHost(ReviewQueueMixin, QWidget):
@@ -18,9 +24,11 @@ class QueueHost(ReviewQueueMixin, QWidget):
             Measurement("SLIDE-b", "edge", area=2.0, equivalent_diameter=2.0),
             Measurement("G0020", "pending"),
         ])
+        self._base_measurements = {m.grain_id: m for m in self.analysis.measurements}
         self.project = SimpleNamespace(grains=[
-            SimpleNamespace(id=m.grain_id, confirmed=m.status != "pending") for m in self.analysis.measurements
+            QueueGrain(m.grain_id, m.status != "pending") for m in self.analysis.measurements
         ])
+        self.history = []
         self.update_timer = SimpleNamespace(stop=lambda: None)
         self.message = ""
         layout = QVBoxLayout(self)
@@ -44,18 +52,29 @@ class QueueHost(ReviewQueueMixin, QWidget):
         self._select_review_row(grain_id)
 
     def confirm_selected(self):
-        for grain in self.project.grains:
-            if grain.id == self.selection:
-                grain.confirmed = True
+        self.project.grains = [replace(grain, confirmed=True) if grain.id == self.selection else grain
+                               for grain in self.project.grains]
 
     def recalculate(self):
-        confirmed = {grain.id for grain in self.project.grains if grain.confirmed}
-        self.analysis.measurements = [
-            replace(measurement, status="complete")
-            if measurement.status == "pending" and measurement.grain_id in confirmed else measurement
-            for measurement in self.analysis.measurements
-        ]
+        measurements = []
+        for grain in self.project.grains:
+            measurement = self._base_measurements[grain.id]
+            status = "pending" if not grain.confirmed else ("complete" if measurement.status == "pending" else measurement.status)
+            measurements.append(replace(measurement, status=status))
+        self.analysis.measurements = measurements
         self._render_table()
+
+    def _record_revision(self):
+        self.history.append(self.project.grains.copy())
+
+    def _refresh_annotations(self):
+        if self.selection not in {grain.id for grain in self.project.grains}:
+            self.selection = None
+
+    def undo(self):
+        self.project.grains = self.history.pop()
+        self._refresh_annotations()
+        self.recalculate()
 
     def notice(self, text):
         self.message = text
@@ -137,3 +156,25 @@ def test_confirm_advance_recovers_pending_queue_and_finishes_cleanly(queue):
     assert queue.displayed_ids() == []
     assert "没有更多" in queue.message
     assert not queue.review_confirm_advance.isEnabled()
+
+
+def test_select_visible_then_batch_confirm_as_one_undo(queue):
+    queue.review_status.setCurrentIndex(queue.review_status.findData("pending"))
+    queue.review_select_visible.click()
+    assert set(queue._selected_review_ids()) == {"G0001", "G0020"}
+    queue.review_batch_confirm.click()
+    assert all(grain.confirmed for grain in queue.project.grains)
+    assert len(queue.history) == 1
+    queue.undo()
+    assert {grain.id for grain in queue.project.grains if not grain.confirmed} == {"G0001", "G0020"}
+
+
+def test_batch_delete_excludes_hidden_selection_and_undo_restores_all(queue):
+    queue.review_select_visible.click()
+    queue.review_status.setCurrentIndex(queue.review_status.findData("pending"))
+    assert set(queue._selected_review_ids()) == {"G0001", "G0020"}
+    queue.review_batch_delete.click()
+    assert [grain.id for grain in queue.project.grains] == ["G0100", "SLIDE-b"]
+    assert len(queue.history) == 1
+    queue.undo()
+    assert queue.displayed_ids() == ["G0001", "G0020"]
