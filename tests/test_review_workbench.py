@@ -1,4 +1,6 @@
+import csv
 import os
+from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -164,3 +166,18 @@ def test_rerunning_candidates_keeps_pending_by_default_and_undoes_as_one_edit(wo
     window._apply_review_candidates([novel], False, 0.9)
     assert project.grains[0] == accepted
     assert pending not in project.grains and project.grains[1].polygon == novel
+
+
+def test_reports_follow_current_filter_and_exclude_unselected_rows(workbench, tmp_path, monkeypatch):
+    window, project = workbench
+    grain = project.add_grain(rectangle(10, 10, 30, 30), confirmed=False)
+    project.add_grain(rectangle(45, 10, 65, 30))
+    window.review_status.setCurrentIndex(window.review_status.findData("pending"))
+    monkeypatch.setattr(window, "_review_export_target", lambda title, stem, suffix: tmp_path / f"{stem}{suffix}")
+    window._export_review_queue()
+    with (tmp_path / "复核清单.csv").open(encoding="utf-8-sig", newline="") as stream:
+        assert [item["grain_id"] for item in csv.DictReader(stream)] == [grain.id]
+    window._export_review_contact_sheet()
+    with ZipFile(tmp_path / "复核图册.zip") as bundle:
+        assert bundle.testzip() is None
+        assert {"index.csv", "page-0001.png"} == set(bundle.namelist())

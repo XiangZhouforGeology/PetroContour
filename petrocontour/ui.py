@@ -18,6 +18,7 @@ from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
+from .review_export import ReviewExportMixin
 from .review_history import ReviewHistoryMixin
 from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
@@ -115,7 +116,10 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
+class MainWindow(
+    ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
+    QMainWindow,
+):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -367,6 +371,7 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQu
         self.review_workspace_menu.addSeparator()
         self._add_review_mark_filters(self.review_workspace_menu)
         self.history_action = action(self.review_workspace_menu, "编辑记录…", self._open_review_history)
+        self._add_review_exports(self.review_workspace_menu)
         self._sync_history_controls()
         help_menu = self.menuBar().addMenu("帮助")
         action(help_menu, "打开岩相示例", self.open_demo)
