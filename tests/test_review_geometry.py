@@ -3,7 +3,9 @@ import unittest
 import numpy as np
 
 from petrocontour.core import Polygon, _mask
-from petrocontour.review_geometry import add_hole, merge_grains, pixel_area, remove_hole, split_grain
+from petrocontour.review_geometry import (
+    add_hole, clip_polygon, merge_grains, pixel_area, remove_hole, simplify_polygon, split_grain,
+)
 
 
 def box(left, top, right, bottom):
@@ -148,5 +150,52 @@ class HoleEditTests(unittest.TestCase):
                 add_hole(original, invalid, 16, 16)
         with self.assertRaisesRegex(ValueError, "完整的像素间隔"):
             add_hole(original, box(7.1, 4, 9, 7), 16, 16)
+
+
+class RefinementTests(unittest.TestCase):
+    def test_exact_simplification_reduces_outer_and_hole_rings(self):
+        points = ((2, 2), (5, 2), (9, 2), (13, 2), (13, 5), (13, 13), (2, 13), (2, 2))
+        hole = ((4, 4), (5, 4), (6, 4), (6, 7), (4, 7))
+        original = Polygon(points, [hole])
+        compact = simplify_polygon(original, 16, 16, 0)
+        self.assertEqual(len(compact.points), 4)
+        self.assertEqual(len(compact.holes[0]), 4)
+        np.testing.assert_array_equal(pixels(compact), pixels(original))
+
+    def test_simplification_removes_subpixel_zigzag_only_when_raster_stable(self):
+        points = ((2, 2.05), (4, 2.12), (6, 2.18), (8, 2.08), (12, 2.05), (12, 11), (2, 11))
+        original = Polygon(points)
+        refined = simplify_polygon(original, 16, 16, 0.2)
+        self.assertLess(len(refined.points), len(original.points))
+        np.testing.assert_array_equal(pixels(refined), pixels(original))
+
+    def test_large_tolerance_keeps_visible_notches(self):
+        original = Polygon(((2, 2), (13, 2), (13, 12), (9, 12), (9, 5), (7, 5), (7, 12), (2, 12)))
+        refined = simplify_polygon(original, 16, 16, 10)
+        np.testing.assert_array_equal(pixels(refined), pixels(original))
+        self.assertFalse(pixels(refined)[8, 8])
+        with self.assertRaises(ValueError):
+            simplify_polygon(original, 16, 16, -0.1)
+
+    def test_clipping_to_nonrectangular_roi_can_split_one_grain(self):
+        original = box(2, 5, 13, 11)
+        roi = Polygon(((1, 1), (14, 1), (14, 13), (9, 13), (9, 3), (5, 3), (5, 13), (1, 13)))
+        parts = clip_polygon(original, roi, 16, 16)
+        self.assertEqual(len(parts), 2)
+        np.testing.assert_array_equal(np.logical_or.reduce([pixels(p) for p in parts]),
+                                      pixels(original) & pixels(roi))
+        self.assertEqual(clip_polygon(original, box(0, 0, 1, 1), 16, 16), ())
+
+    def test_clip_can_create_roi_hole_and_frame_clips_when_roi_is_missing(self):
+        original = box(-2, -1, 15, 15)
+        roi = Polygon(box(2, 2, 14, 14).points, [box(6, 7, 8, 10).points])
+        (part,) = clip_polygon(original, roi, 16, 16)
+        self.assertEqual(len(part.holes), 1)
+        np.testing.assert_array_equal(pixels(part), pixels(roi))
+        (frame_part,) = clip_polygon(original, None, 16, 16)
+        self.assertTrue(all(x >= 0 and y >= 0 for x, y in frame_part.points))
+        np.testing.assert_array_equal(pixels(frame_part), pixels(original))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -277,3 +277,99 @@ def remove_hole(polygon: Polygon, hole_index: int) -> Polygon:
     if isinstance(hole_index, bool) or not 0 <= selected < len(polygon.holes):
         raise ValueError("请选择要去除的有效孔洞。")
     return Polygon(polygon.points, polygon.holes[:selected] + polygon.holes[selected + 1:])
+
+
+def _compact_collinear(ring):
+    vertices = ring[:-1] if ring[0] == ring[-1] else ring
+    kept = tuple(point for i, point in enumerate(vertices)
+                 if not _on_segment(vertices[i - 1], vertices[(i + 1) % len(vertices)], point))
+    return kept if len(kept) >= 3 else vertices
+
+
+def _simplify_chain(points, tolerance):
+    values = np.asarray(points, dtype=float)
+    keep = {0, len(points) - 1}
+    pending = [(0, len(points) - 1)]
+    squared_tolerance = tolerance * tolerance
+    while pending:
+        first, last = pending.pop()
+        if last - first <= 1:
+            continue
+        direction = values[last] - values[first]
+        offsets = values[first + 1:last] - values[first]
+        norm_squared = direction @ direction
+        if norm_squared:
+            proportions = np.clip(offsets @ direction / norm_squared, 0, 1)
+            offsets = offsets - proportions[:, None] * direction
+        distances = np.einsum("ij,ij->i", offsets, offsets)
+        index = int(distances.argmax())
+        if distances[index] > squared_tolerance:
+            pivot = first + index + 1
+            keep.add(pivot)
+            pending.extend(((first, pivot), (pivot, last)))
+    return tuple(points[k] for k in sorted(keep))
+
+
+def _simplify_ring(ring, tolerance):
+    vertices = _compact_collinear(ring)
+    if not tolerance or len(vertices) <= 3:
+        return vertices
+    anchor = max(range(1, len(vertices)), key=lambda i: math.dist(vertices[i], vertices[0]))
+    first = _simplify_chain(vertices[:anchor + 1], tolerance)
+    second = _simplify_chain(vertices[anchor:] + vertices[:1], tolerance)
+    candidate = first[:-1] + second[:-1]
+    return candidate if len(candidate) >= 3 else vertices
+
+
+def _same_pixels(original, possible):
+    x, y, mask = original
+    that_x, that_y, other = possible
+    count = int(np.count_nonzero(mask))
+    if int(np.count_nonzero(other)) != count:
+        return False
+    left, top = max(x, that_x), max(y, that_y)
+    right = min(x + mask.shape[1], that_x + other.shape[1])
+    bottom = min(y + mask.shape[0], that_y + other.shape[0])
+    if left >= right or top >= bottom:
+        return count == 0
+    shared = mask[top - y:bottom - y, left - x:right - x]
+    second = other[top - that_y:bottom - that_y, left - that_x:right - that_x]
+    return np.count_nonzero(shared) == count and np.array_equal(shared, second)
+
+
+def simplify_polygon(
+    polygon: Polygon, width: int, height: int, tolerance: float = 1.0,
+) -> Polygon:
+    """Reduce study-outline vertices while keeping the exact same source pixels.
+
+    Tolerance is a maximum candidate deviation in source pixels. A candidate
+    changes no union or hole pixels; smaller steps are tried before falling
+    back to the input outline. A zero tolerance removes only collinear points.
+    """
+    _dimensions(width, height)
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("简化容差须为非负有限像素长度。")
+    original_rings = (polygon.points, *polygon.holes)
+    rasters = [_mask(Polygon(ring), width, height) for ring in original_rings]
+    original_count = sum(map(len, original_rings))
+    levels = (tolerance, tolerance / 2, tolerance / 4, 0) if tolerance else (0,)
+    for level in levels:
+        rings = tuple(_simplify_ring(ring, level) for ring in original_rings)
+        if sum(map(len, rings)) >= original_count:
+            continue
+        if all(_same_pixels(raster, _mask(Polygon(ring), width, height)) for raster, ring in zip(rasters, rings)):
+            return Polygon(rings[0], rings[1:])
+    return polygon
+
+
+def clip_polygon(
+    polygon: Polygon, roi: Polygon | None, width: int, height: int,
+) -> tuple[Polygon, ...]:
+    """Intersect exact grain pixels with the ROI, preserving all connected parts."""
+    _dimensions(width, height)
+    x, y, raster = _mask(polygon, width, height)
+    if not raster.size:
+        return ()
+    if roi is not None:
+        raster &= _allowed_window(roi, x, y, raster.shape, width, height)
+    return _polygons(raster, x, y)

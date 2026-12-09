@@ -5,7 +5,9 @@ from math import hypot
 
 from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QMenu, QSpinBox, QToolButton
 
-from .review_geometry import add_hole, merge_grains, pixel_area, remove_hole, split_grain
+from .review_geometry import (
+    add_hole, clip_polygon, merge_grains, pixel_area, remove_hole, simplify_polygon, split_grain,
+)
 
 
 def _bounds(polygon):
@@ -31,6 +33,8 @@ class ReviewEditMixin:
         self.review_menu.addSeparator()
         self.review_menu.addAction("绘制内部孔洞", self._start_review_hole)
         self.remove_hole_action = self.review_menu.addAction("填回已有孔洞…", self._choose_remove_hole)
+        self.review_menu.addAction("简化轮廓…", self._choose_review_simplify)
+        self.clip_action = self.review_menu.addAction("裁到有效分析区", self._clip_review_grain)
         self.review_menu.aboutToShow.connect(self._sync_review_edit_menu)
         self.review_button.setMenu(self.review_menu)
         layout.addWidget(self.review_button)
@@ -43,6 +47,7 @@ class ReviewEditMixin:
     def _sync_review_edit_menu(self):
         grain = self._review_grain()
         self.remove_hole_action.setEnabled(bool(grain and grain.polygon.holes))
+        self.clip_action.setEnabled(bool(grain and self.project.roi))
 
     def _configure_review_cut(self):
         if self._review_grain() is None:
@@ -149,6 +154,52 @@ class ReviewEditMixin:
     def _apply_remove_hole(self, grain, index):
         polygon = remove_hole(grain.polygon, index)
         self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已填回孔洞，等待复核。")
+
+    def _choose_review_simplify(self):
+        grain = self._review_grain()
+        if grain is None:
+            return
+        dialog, form = self._form(f"简化 {grain.id} 的轮廓")
+        tolerance = QDoubleSpinBox(minimum=0.05, maximum=25.0, value=0.7, singleStep=0.1)
+        tolerance.setSuffix(" px")
+        form.addRow("顶点偏差容差", tolerance)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_review_simplify(grain, tolerance.value())
+
+    def _apply_review_simplify(self, grain, tolerance):
+        try:
+            polygon = simplify_polygon(grain.polygon, self.photo.width, self.photo.height, tolerance=tolerance)
+        except (ValueError, RuntimeError) as error:
+            self.fail("无法简化轮廓", error)
+            return
+        if polygon == grain.polygon:
+            self.notice("该容差下没有可安全移除的顶点。")
+            return
+        before = len(grain.polygon.points) + sum(map(len, grain.polygon.holes))
+        after = len(polygon.points) + sum(map(len, polygon.holes))
+        self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已从 {before} 个顶点简化到 {after} 个。")
+
+    def _clip_review_grain(self):
+        grain = self._review_grain()
+        if grain is None or self.project.roi is None:
+            return
+        dimensions = self.photo.width, self.photo.height
+        try:
+            polygons = clip_polygon(grain.polygon, self.project.roi, *dimensions)
+        except (ValueError, RuntimeError) as error:
+            self.fail("无法裁切轮廓", error)
+            return
+        if not polygons:
+            self.notice("该轮廓与有效分析区无交集，原轮廓已保留。")
+            return
+        before = pixel_area(grain.polygon, *dimensions)
+        after = sum(pixel_area(polygon, *dimensions) for polygon in polygons)
+        if before == after:
+            self.notice("该轮廓全部位于有效分析区内。")
+            return
+        self._replace_review_grains(
+            grain, {grain.id}, polygons, f"{grain.id} 已裁成 {len(polygons)} 个待复核轮廓，保留 {after} px²。",
+        )
 
     def _replace_review_grains(self, lead, removed_ids, polygons, message):
         self._record_revision()

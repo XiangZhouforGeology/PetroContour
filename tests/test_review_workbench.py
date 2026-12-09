@@ -79,3 +79,15 @@ def test_draw_and_fill_hole_from_selected_grain(workbench):
     window._apply_remove_hole(project.grains[0], 0)
     assert project.grains[0].polygon == grain.polygon
     assert not project.grains[0].confirmed
+
+
+def test_simplify_conserves_pixels_and_clip_keeps_roi_intersection(workbench):
+    window, project = workbench
+    grain = project.add_grain(Polygon(((30, 20), (50, 20), (70, 20), (70, 60), (30, 60))))
+    window._select(grain.id)
+    window._apply_review_simplify(grain, 0.7)
+    assert len(project.grains[0].polygon.points) == 4
+    assert pixel_area(project.grains[0].polygon, 100, 80) == 1600
+    project.roi = rectangle(0, 0, 60, 80)
+    window._clip_review_grain()
+    assert pixel_area(project.grains[0].polygon, 100, 80) == 1200
