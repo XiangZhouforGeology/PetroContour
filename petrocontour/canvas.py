@@ -186,9 +186,9 @@ class AnnotationCanvas(QWidget):
     def clear_image(self) -> None:
         self.set_image(None)
 
-    def set_annotations(self, roi, grains, calibration_line=None) -> None:
+    def set_annotations(self, roi, grains, calibration_line=None, *, roi_holes=()) -> None:
         """Refresh polygon overlays from owner-supplied coordinate sequences."""
-        self._roi = _path(_ring(roi)) if roi is not None else QPainterPath()
+        self._roi = _path(_ring(roi), tuple(_ring(hole) for hole in roi_holes)) if roi is not None else QPainterPath()
         self._grains = {}
         for identifier, exterior, *extra in grains:
             exterior = _ring(exterior)

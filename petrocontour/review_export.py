@@ -2,6 +2,7 @@
 
 from PySide6.QtWidgets import QFileDialog
 
+from .review_masks import grain_label_mask, review_roi_mask, write_review_label_bundle, write_review_roi_mask
 from .review_reports import write_contact_sheet, write_review_queue
 
 
@@ -10,6 +11,8 @@ class ReviewExportMixin:
         menu.addSeparator()
         menu.addAction("导出当前复核清单…", self._export_review_queue)
         menu.addAction("导出待复核及跟进图册…", self._export_review_contact_sheet)
+        menu.addAction("导出已确认颗粒标签包…", self._export_review_labels)
+        menu.addAction("导出有效区掩膜…", self._export_review_roi)
 
     def _review_export_target(self, title, stem, suffix):
         name, _ = QFileDialog.getSaveFileName(
@@ -58,3 +61,36 @@ class ReviewExportMixin:
             self.fail("无法导出复核图册", error)
             return
         self.notice(f"已导出 {len(grains)} 颗粒的复核图册，共 {pages} 页。")
+
+    def _export_review_labels(self):
+        if not self.project:
+            return
+        output = self._review_export_target("导出已确认颗粒标签包", "已确认颗粒标签", ".zip")
+        if output is None:
+            return
+        dimensions = self.photo.width, self.photo.height
+        try:
+            labels, index = grain_label_mask(*dimensions, self.project.grains, self.project.roi)
+            valid = review_roi_mask(*dimensions, self.project.roi)
+            write_review_label_bundle(output, labels, index, roi_mask=valid, calibration=self.project.calibration)
+        except (OSError, ValueError) as error:
+            self.fail("无法导出颗粒标签", error)
+            return
+        self.notice(f"已导出 {len(index)} 个颗粒标签、有效区与标定记录。")
+
+    def _export_review_roi(self):
+        if not self.project:
+            return
+        output = self._review_export_target("导出有效区掩膜", "有效区掩膜", ".png")
+        if output is None:
+            return
+        if output.resolve() == self.photo.path.resolve():
+            self.fail("无法导出有效区掩膜", "请选择和原图不同的文件名。")
+            return
+        try:
+            valid = review_roi_mask(self.photo.width, self.photo.height, self.project.roi)
+            write_review_roi_mask(output, valid)
+        except (OSError, ValueError) as error:
+            self.fail("无法导出有效区掩膜", error)
+            return
+        self.notice(f"已导出原分辨率有效区掩膜 · {output.name}")

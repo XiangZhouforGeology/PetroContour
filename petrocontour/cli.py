@@ -43,9 +43,11 @@ def main(argv=None):
     if args.smoke:
         from PIL import Image
 
-        from .core import open_image
+        from .core import Polygon, open_image
         from .gray_dialog import GraySamplingDialog
         from .gray_sampling import read_gray, recognize_grays
+        from .project import Project
+        from .review_geometry import pixel_area
 
         app.processEvents()
         if window.analysis is None or window.analysis.summary.complete_count != 4:
@@ -72,6 +74,18 @@ def main(argv=None):
             dialog.close()
             if values != [1024, 2048] or match.class_counts != (16, 16):
                 return 5
+            reviewed = Project(fixture)
+            window._activate(open_image(fixture), reviewed)
+            grain = reviewed.add_grain(Polygon(((1, 1), (7, 1), (7, 3), (1, 3))))
+            window._select(grain.id)
+            window._start_review_cut()
+            window._apply_review_cut(((4, 0), (4, 4)))
+            if len(reviewed.grains) != 2 or any(g.confirmed for g in reviewed.grains):
+                return 6
+            window._apply_review_merge(*reviewed.grains)
+            if len(reviewed.grains) != 1 or pixel_area(reviewed.grains[0].polygon, 8, 4) != 12:
+                return 7
+            window.dirty = False
         window.close()
         return 0
     if args.screenshot:

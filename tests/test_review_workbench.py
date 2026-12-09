@@ -181,3 +181,21 @@ def test_reports_follow_current_filter_and_exclude_unselected_rows(workbench, tm
     with ZipFile(tmp_path / "复核图册.zip") as bundle:
         assert bundle.testzip() is None
         assert {"index.csv", "page-0001.png"} == set(bundle.namelist())
+
+
+def test_mask_exports_include_exact_roi_and_only_confirmed_grains(workbench, tmp_path, monkeypatch):
+    window, project = workbench
+    project.roi = Polygon(((0, 0), (90, 0), (90, 80), (0, 80)), (((30, 30), (40, 30), (40, 40), (30, 40)),))
+    project.add_grain(rectangle(10, 10, 25, 25))
+    project.add_grain(rectangle(45, 45, 70, 75), confirmed=False)
+    monkeypatch.setattr(window, "_review_export_target", lambda title, stem, suffix: tmp_path / f"{stem}{suffix}")
+    window._export_review_labels()
+    window._export_review_roi()
+    with ZipFile(tmp_path / "已确认颗粒标签.zip") as bundle:
+        assert bundle.testzip() is None
+        with Image.open(bundle.open("grain-labels.png")) as label:
+            assert label.size == (100, 80)
+            assert label.getpixel((15, 15)) == 1 and label.getpixel((55, 55)) == 0
+        assert bundle.read("roi-mask.png") == (tmp_path / "有效区掩膜.png").read_bytes()
+    with Image.open(tmp_path / "有效区掩膜.png") as mask:
+        assert mask.getpixel((15, 15)) and not mask.getpixel((35, 35)) and not mask.getpixel((95, 35))

@@ -550,6 +550,7 @@ class MainWindow(
                 p.roi.points if p.roi else None,
                 [(g.id, g.polygon.points, g.polygon.holes, g.confirmed) for g in p.grains],
                 p.calibration_line,
+                roi_holes=p.roi.holes if p.roi else (),
             )
             if self.selection not in {g.id for g in p.grains}:
                 self.selection = None
