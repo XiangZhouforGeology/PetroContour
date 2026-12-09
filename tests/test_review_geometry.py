@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from petrocontour.core import Polygon, _mask
-from petrocontour.review_geometry import merge_grains, pixel_area, split_grain
+from petrocontour.review_geometry import add_hole, merge_grains, pixel_area, remove_hole, split_grain
 
 
 def box(left, top, right, bottom):
@@ -115,5 +115,38 @@ class GapAndBridgeTests(unittest.TestCase):
         self.assertTrue(merged[3, 1:6].all())
 
 
+class HoleEditTests(unittest.TestCase):
+    def test_hole_add_and_remove_exact_area_without_changing_outer_ring(self):
+        original = box(2, 2, 14, 14)
+        with_hole = add_hole(original, list(box(5, 5, 8, 9).points), 16, 16)
+        self.assertEqual(with_hole.points, original.points)
+        self.assertEqual(pixel_area(with_hole, 16, 16), 132)
+        self.assertFalse(pixels(with_hole)[8, 7])
+        np.testing.assert_array_equal(pixels(remove_hole(with_hole, 0)), pixels(original))
+
+    def test_add_second_hole_and_remove_only_selected_hole(self):
+        original = add_hole(box(1, 1, 15, 15), box(3, 3, 5, 5), 16, 16)
+        both = add_hole(original, box(9, 9, 12, 13), 16, 16)
+        first_only = remove_hole(both, 1)
+        self.assertEqual(first_only, original)
+        self.assertEqual(len(both.holes), 2)
+        with self.assertRaises(ValueError):
+            remove_hole(both, -1)
+
+    def test_reject_self_intersection_and_crossing_a_concave_boundary(self):
+        original = Polygon(((1, 1), (13, 1), (13, 3), (3, 3), (3, 8), (13, 8),
+                            (13, 10), (1, 10)))
+        with self.assertRaisesRegex(ValueError, "外轮廓内部"):
+            add_hole(original, box(2, 2, 12, 9), 16, 16)
+        with self.assertRaisesRegex(ValueError, "自交"):
+            add_hole(box(1, 1, 15, 15), [(2, 2), (8, 8), (2, 8), (8, 2)], 16, 16)
+
+    def test_reject_nested_touching_and_pixel_adjacent_holes(self):
+        original = add_hole(box(1, 1, 15, 15), box(4, 4, 7, 7), 16, 16)
+        for invalid in (box(2, 2, 10, 10), box(4.2, 4.2, 6, 6), box(7, 4, 9, 7)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "重叠、接触或互相包含"):
+                add_hole(original, invalid, 16, 16)
+        with self.assertRaisesRegex(ValueError, "完整的像素间隔"):
+            add_hole(original, box(7.1, 4, 9, 7), 16, 16)
 if __name__ == "__main__":
     unittest.main()

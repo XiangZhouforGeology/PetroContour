@@ -5,7 +5,7 @@ from math import hypot
 
 from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QMenu, QSpinBox, QToolButton
 
-from .review_geometry import merge_grains, pixel_area, split_grain
+from .review_geometry import add_hole, merge_grains, pixel_area, remove_hole, split_grain
 
 
 def _bounds(polygon):
@@ -28,6 +28,10 @@ class ReviewEditMixin:
         self.review_menu.addAction("沿线细分", self._start_review_cut)
         self.review_menu.addAction("带间隔细分…", self._configure_review_cut)
         self.review_menu.addAction("与附近颗粒合并…", self._choose_review_merge)
+        self.review_menu.addSeparator()
+        self.review_menu.addAction("绘制内部孔洞", self._start_review_hole)
+        self.remove_hole_action = self.review_menu.addAction("填回已有孔洞…", self._choose_remove_hole)
+        self.review_menu.aboutToShow.connect(self._sync_review_edit_menu)
         self.review_button.setMenu(self.review_menu)
         layout.addWidget(self.review_button)
 
@@ -35,6 +39,10 @@ class ReviewEditMixin:
         if self.project is not None:
             return next((g for g in self.project.grains if g.id == self.selection), None)
         return None
+
+    def _sync_review_edit_menu(self):
+        grain = self._review_grain()
+        self.remove_hole_action.setEnabled(bool(grain and grain.polygon.holes))
 
     def _configure_review_cut(self):
         if self._review_grain() is None:
@@ -107,6 +115,40 @@ class ReviewEditMixin:
         self._replace_review_grains(
             grain, selected, (polygon,), f"{grain.id} 和 {partner.id} 已合并为待复核轮廓。",
         )
+
+    def _start_review_hole(self):
+        if self._review_grain() is not None:
+            self.canvas.set_mode("review_hole")
+            self.mode_hint.setText("点击描绘颗粒内部孔洞，双击或按 Enter 闭合。")
+
+    def _apply_review_hole(self, points):
+        grain = self._review_grain()
+        if grain is None:
+            self.set_mode("select")
+            return
+        try:
+            polygon = add_hole(grain.polygon, points, self.photo.width, self.photo.height)
+        except (ValueError, RuntimeError) as error:
+            self.fail("无法添加孔洞", error)
+            return
+        self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已添加孔洞，等待复核。")
+
+    def _choose_remove_hole(self):
+        grain = self._review_grain()
+        if grain is None or not grain.polygon.holes:
+            return
+        dialog, form = self._form(f"填回 {grain.id} 内部孔洞")
+        choices = QComboBox()
+        for index, ring in enumerate(grain.polygon.holes):
+            x, y = zip(*ring)
+            choices.addItem(f"孔洞 {index + 1}  ·  左上角 ({min(x):.1f}, {min(y):.1f})", index)
+        form.addRow("孔洞", choices)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_remove_hole(grain, choices.currentData())
+
+    def _apply_remove_hole(self, grain, index):
+        polygon = remove_hole(grain.polygon, index)
+        self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已填回孔洞，等待复核。")
 
     def _replace_review_grains(self, lead, removed_ids, polygons, message):
         self._record_revision()

@@ -64,3 +64,18 @@ def test_split_band_then_merge_with_explicit_bridge_budget(workbench):
     window._apply_review_merge(*parts, max_gap=3)
     assert len(project.grains) == 1
     assert pixel_area(project.grains[0].polygon, 100, 80) == 37 * 40 + 3
+
+
+def test_draw_and_fill_hole_from_selected_grain(workbench):
+    window, project = workbench
+    grain = project.add_grain(rectangle(30, 20, 70, 60))
+    window._select(grain.id)
+    window._start_review_hole()
+    for point in ((40, 30), (60, 30), (60, 45), (40, 45)):
+        QTest.mouseClick(window.canvas, Qt.MouseButton.LeftButton, pos=window.canvas._to_view(point).toPoint())
+    QTest.keyClick(window.canvas, Qt.Key.Key_Return)
+    assert len(project.grains[0].polygon.holes) == 1
+    assert pixel_area(project.grains[0].polygon, 100, 80) == 1300
+    window._apply_remove_hole(project.grains[0], 0)
+    assert project.grains[0].polygon == grain.polygon
+    assert not project.grains[0].confirmed

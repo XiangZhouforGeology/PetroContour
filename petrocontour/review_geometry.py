@@ -190,3 +190,90 @@ def merge_grains(
         union.ravel()[bridge] = True
         components = _component_spans(union)
     return _translate(_trace_spans(components[0][1], 1.0, 1.0), x, y)
+
+
+def _edges(ring):
+    return tuple(zip(ring, (*ring[1:], ring[0])))
+
+
+def _side(a, b, p):
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+
+def _on_segment(a, b, p):
+    return (_side(a, b, p) == 0 and min(a[0], b[0]) <= p[0] <= max(a[0], b[0])
+            and min(a[1], b[1]) <= p[1] <= max(a[1], b[1]))
+
+
+def _segments_meet(a, b, c, d):
+    if any(_on_segment(start, end, point) for start, end, point in (
+        (a, b, c), (a, b, d), (c, d, a), (c, d, b),
+    )):
+        return True
+    ab_c, ab_d = _side(a, b, c), _side(a, b, d)
+    cd_a, cd_b = _side(c, d, a), _side(c, d, b)
+    return (ab_c * ab_d < 0) and (cd_a * cd_b < 0)
+
+
+def _contains_point(ring, point):
+    x, y = point
+    inside = False
+    for a, b in _edges(ring):
+        if _on_segment(a, b, point):
+            return False
+        if (a[1] > y) != (b[1] > y):
+            intersection = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            inside ^= x < intersection
+    return inside
+
+
+def _boundary_contact(left, right):
+    right_edges = _edges(right)
+    return any(_segments_meet(a, b, c, d) for a, b in _edges(left) for c, d in right_edges)
+
+
+def add_hole(
+    polygon: Polygon, ring: Iterable[Point] | Polygon, width: int, height: int,
+) -> Polygon:
+    """Add a strictly enclosed, simple hole while preserving all other rings."""
+    _dimensions(width, height)
+    if isinstance(ring, Polygon) and ring.holes:
+        raise ValueError("单个孔洞轮廓不能包含其他环。")
+    contour = Polygon(ring.points if isinstance(ring, Polygon) else tuple(ring)).points
+    if contour[0] == contour[-1]:
+        contour = contour[:-1]
+    segments = _edges(contour)
+    if len(contour) != len(set(contour)) or any(
+        _segments_meet(a, b, c, d)
+        for second, (c, d) in enumerate(segments)
+        for first, (a, b) in enumerate(segments[:second - 1] if second > 1 else ())
+        if (first, second) != (0, len(segments) - 1)
+    ):
+        raise ValueError("孔洞轮廓不能自交或包含重复顶点。")
+    if not _contains_point(polygon.points, contour[0]) or _boundary_contact(polygon.points, contour):
+        raise ValueError("孔洞须完全位于颗粒外轮廓内部。")
+    if any(_boundary_contact(hole, contour) or _contains_point(hole, contour[0]) or
+           _contains_point(contour, hole[0]) for hole in polygon.holes):
+        raise ValueError("新孔洞不能与已有孔洞重叠、接触或互相包含。")
+
+    x, y, removed = _mask(Polygon(contour), width, height)
+    if not removed.any():
+        raise ValueError("孔洞在当前图像内没有可移除像素。")
+    h, w = removed.shape
+    original = _allowed_window(polygon, x - 1, y - 1, (h + 2, w + 2), width, height)
+    interior = (original[1:-1, 1:-1] & original[:-2, 1:-1] & original[2:, 1:-1] &
+                original[1:-1, :-2] & original[1:-1, 2:])
+    if np.any(removed & ~interior):
+        raise ValueError("孔洞像素须与已有孔洞和边界留出完整的像素间隔。")
+    return Polygon(polygon.points, (*polygon.holes, contour))
+
+
+def remove_hole(polygon: Polygon, hole_index: int) -> Polygon:
+    """Remove one hole by zero-based index while preserving the outer ring."""
+    try:
+        selected = index(hole_index)
+    except TypeError:
+        raise ValueError("请选择要去除的孔洞。") from None
+    if isinstance(hole_index, bool) or not 0 <= selected < len(polygon.holes):
+        raise ValueError("请选择要去除的有效孔洞。")
+    return Polygon(polygon.points, polygon.holes[:selected] + polygon.holes[selected + 1:])

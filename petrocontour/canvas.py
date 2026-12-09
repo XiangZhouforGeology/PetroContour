@@ -95,13 +95,15 @@ class AnnotationCanvas(QWidget):
     image_open_requested = Signal()
     image_file_dropped = Signal(str)
 
-    _MODES = {"select", "pan", "roi", "grain", "calibrate", "review_cut"}
+    _POLYGON_MODES = {"roi", "grain", "review_hole"}
+    _MODES = {"select", "pan", "calibrate", "review_cut", *_POLYGON_MODES}
     _HINTS = {
         "pan": "拖动平移 · 滚轮缩放",
         "grain": "点击添加顶点 · 双击 / Enter 闭合 · Esc 取消",
         "roi": "沿有效分析区域描边 · 双击 / Enter 闭合",
         "calibrate": "依次点击标尺两端",
         "review_cut": "依次点击分割线两端",
+        "review_hole": "沿孔洞描边 · 双击 / Enter 闭合",
     }
 
     def __init__(self, parent: QWidget | None = None):
@@ -338,7 +340,7 @@ class AnnotationCanvas(QWidget):
         self._draw_point(painter, second, color, 4)
 
     def _paint_draft(self, painter: QPainter) -> None:
-        color = _AMBER if self._mode == "roi" else _MINT
+        color = _AMBER if self._mode in {"roi", "review_hole"} else _MINT
         if self._mode in {"calibrate", "review_cut"}:
             color = _CALIBRATION if self._mode == "calibrate" else _AMBER
             if self._hover is not None:
@@ -544,7 +546,7 @@ class AnnotationCanvas(QWidget):
                     else:
                         self.polygon_drawn.emit(self._mode, points)
                     self.update()
-            elif self._mode in {"roi", "grain"} and len(self._draft) >= 3 and (
+            elif self._mode in self._POLYGON_MODES and len(self._draft) >= 3 and (
                 self._to_view(self._draft[0]) - view
             ).manhattanLength() <= 10:
                 self._finish_polygon()
@@ -594,7 +596,7 @@ class AnnotationCanvas(QWidget):
             self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if (event.button() == Qt.MouseButton.LeftButton and self._mode in {"roi", "grain"}
+        if (event.button() == Qt.MouseButton.LeftButton and self._mode in self._POLYGON_MODES
                 and len(self._draft) >= 2):
             if self._image is not None and self._image_rect.contains(self._to_scene(event.position())):
                 self._add_draft_point(_xy(self._to_scene(event.position())))
@@ -618,7 +620,7 @@ class AnnotationCanvas(QWidget):
         elif key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
             if self._image is None:
                 self.image_open_requested.emit()
-            elif self._mode in {"roi", "grain"}:
+            elif self._mode in self._POLYGON_MODES:
                 self._finish_polygon()
         elif key == Qt.Key.Key_Backspace and self._draft:
             self._draft.pop()

@@ -559,6 +559,9 @@ class MainWindow(ReviewEditMixin, QMainWindow):
         if mode == "review_cut":
             self._apply_review_cut(points)
             return
+        if mode == "review_hole":
+            self._apply_review_hole(points)
+            return
         try:
             polygon = Polygon(points)
         except ValueError as error:
