@@ -15,6 +15,12 @@ PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量�
 
 输出有 `csd_table.csv`、`csd_curve.svg`、`csd_metadata.json` 和标准化的逐粒测量表。原图输入另导出分割预览。原图分割受阈值和矿物光学表现影响。立体校正采用随机取向椭球模型，模型假设和拟合诊断随结果导出。 [自动 CSD 使用与结果口径](docs/CSD.md)
 
+## 灰度取样识别
+
+打开照片，划定岩样有效区，再选 **分析 → 灰度取样识别…**。在图上点击几个有代表性的点，调整共同灰度容差并查看分色。处在多个灰度范围内的像素归入最近的样点。灰度 TIFF 保留原始灰度数值，RGB 图像按亮度取灰度。
+
+可导出所选灰度或全部灰度的原分辨率二值 PNG。将单一灰度掩膜与相同的标尺和分析区送入自动 CSD，即可继续做连通颗粒测量。相近灰度可能来自不同矿物，相互接触的同灰度区域也可能连成一块。
+
 ## 安装与使用
 
 1. 从 [GitHub Releases](https://github.com/XiangZhouforGeology/PetroContour/releases) 下载 Windows x64 安装程序。按安装向导完成安装，从开始菜单启动 **PetroContour**。

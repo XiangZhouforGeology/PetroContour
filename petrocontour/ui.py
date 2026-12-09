@@ -214,8 +214,10 @@ class MainWindow(QMainWindow):
             self.tool_group.addButton(widget)
             layout.addWidget(widget)
         self.suggest_btn = button("阈值候选…", self.suggest, tip="按灰度生成待复核轮廓，由研究者确认。")
+        self.gray_sampling_btn = button("灰度取样识别…", self.open_gray_sampling)
         self.undo_btn = button("撤销上一步", self.undo, tip="Ctrl+Z")
         layout.addWidget(self.suggest_btn)
+        layout.addWidget(self.gray_sampling_btn)
         layout.addWidget(self.undo_btn)
         layout.addStretch(1)
         layout.addWidget(frame("rule"))
@@ -346,6 +348,7 @@ class MainWindow(QMainWindow):
         action(edit, "清除比例尺", self.clear_calibration)
         action(edit, "使用整图作分析区", self.clear_roi)
         action(edit, "阈值候选…", self.suggest)
+        self.gray_sampling_action = action(edit, "灰度取样识别…", self.open_gray_sampling)
         edit.addSeparator()
         action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
         help_menu = self.menuBar().addMenu("帮助")
@@ -354,6 +357,20 @@ class MainWindow(QMainWindow):
 
     def notice(self, text):
         self.message.setText(text)
+
+    def open_gray_sampling(self):
+        if self.photo is None or self.project is None:
+            return
+        from .gray_dialog import GraySamplingDialog
+
+        try:
+            dialog = GraySamplingDialog(self.photo, self.project.roi, self)
+        except (OSError, ValueError) as error:
+            self.fail("无法读取灰度图像", error)
+            return
+        dialog.exec()
+        if dialog.exported_path:
+            self.notice(f"灰度掩膜已导出：{dialog.exported_path.name}")
 
     def open_csd(self):
         from .csd_dialog import CsdDialog
@@ -481,7 +498,10 @@ class MainWindow(QMainWindow):
             self.image_title.setText(name)
             self.image_title.setToolTip(str(project.image_path))
             self.image_info.setText(f"{self.photo.width} × {self.photo.height} px")
-        for widget in [*self.tools.values(), self.suggest_btn, self.save_btn, self.export_btn]:
+        for widget in [
+            *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.gray_sampling_action,
+            self.save_btn, self.export_btn,
+        ]:
             widget.setEnabled(project is not None)
         self._title()
         self._refresh_details()

@@ -41,6 +41,12 @@ def main(argv=None):
     if args.demo or args.smoke or args.screenshot:
         window.open_demo()
     if args.smoke:
+        from PIL import Image
+
+        from .core import open_image
+        from .gray_dialog import GraySamplingDialog
+        from .gray_sampling import read_gray, recognize_grays
+
         app.processEvents()
         if window.analysis is None or window.analysis.summary.complete_count != 4:
             return 2
@@ -56,6 +62,16 @@ def main(argv=None):
             with ZipFile(results) as archive:
                 if archive.testzip() is not None or len(archive.namelist()) != 4:
                     return 4
+            fixture = work / "灰度采样.tif"
+            gray = Image.new("I;16", (8, 4), 1024)
+            gray.paste(Image.new("I;16", (4, 4), 2048), (4, 0))
+            gray.save(fixture)
+            dialog = GraySamplingDialog(open_image(fixture), parent=window)
+            values = [read_gray(dialog.pixels, x, 1) for x in (1, 5)]
+            match = recognize_grays(dialog.pixels, values, 0)
+            dialog.close()
+            if values != [1024, 2048] or match.class_counts != (16, 16):
+                return 5
         window.close()
         return 0
     if args.screenshot:
