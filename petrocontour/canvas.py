@@ -137,6 +137,8 @@ class AnnotationCanvas(QWidget):
         self._grains: dict[object, _Grain] = {}
         self._selected: object = None
         self._show_labels = True
+        self._show_unselected = True
+        self._show_fills = True
         self._edit: tuple[object, int, list[Point]] | None = None
         self._pan_start: QPointF | None = None
         self._pan_offset = QPointF()
@@ -215,6 +217,14 @@ class AnnotationCanvas(QWidget):
 
     def set_show_labels(self, enabled: bool) -> None:
         self._show_labels = enabled
+        self.update()
+
+    def set_unselected_visible(self, enabled: bool) -> None:
+        self._show_unselected = enabled
+        self.update()
+
+    def set_annotation_fills(self, enabled: bool) -> None:
+        self._show_fills = enabled
         self.update()
 
     def cancel_drawing(self) -> None:
@@ -347,7 +357,7 @@ class AnnotationCanvas(QWidget):
             path = _path(tuple(self._edit[2]), grain.holes)
         tint = _MINT if grain.confirmed else QColor("#C7ACFA")
         painter.setPen(self._outline(_WHITE if selected else tint, 2.4 if selected else 1.55, not grain.confirmed))
-        painter.setBrush(_rgba(tint, 51 if selected else 27))
+        painter.setBrush(_rgba(tint, 51 if selected else 27) if self._show_fills else Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
 
     def _chip(
@@ -459,12 +469,10 @@ class AnnotationCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(self._roi)
         selected = self._grains.get(self._selected)
-        visible_grains = (
-            grain for grain in self._grains.values() if visible.intersects(grain.path.boundingRect())
-        )
-        for grain in visible_grains:
-            if grain is not selected:
-                self._paint_grain(painter, grain, False)
+        if self._show_unselected:
+            for grain in self._grains.values():
+                if grain is not selected and visible.intersects(grain.path.boundingRect()):
+                    self._paint_grain(painter, grain, False)
         if selected is not None:
             self._paint_grain(painter, selected, True)
         painter.restore()
@@ -485,6 +493,8 @@ class AnnotationCanvas(QWidget):
 
     def _paint_labels(self, painter: QPainter, visible: QRectF) -> None:
         for grain in self._grains.values():
+            if not self._show_unselected and grain.identifier != self._selected:
+                continue
             bounds = grain.path.boundingRect()
             if not visible.intersects(bounds):
                 continue
@@ -524,7 +534,11 @@ class AnnotationCanvas(QWidget):
 
     def _find_grain(self, scene: QPointF):
         return next(
-            (grain.identifier for grain in reversed(self._grains.values()) if grain.path.contains(scene)),
+            (
+                grain.identifier for grain in reversed(self._grains.values())
+                if (self._show_unselected or grain.identifier == self._selected)
+                and grain.path.contains(scene)
+            ),
             None,
         )
 

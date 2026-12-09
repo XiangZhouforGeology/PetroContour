@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QMenu, QWidget
 
@@ -95,3 +96,28 @@ class ReviewViewTest(unittest.TestCase):
         fitted = self.canvas.view_position()
         self.host.review_restore_view()
         self.assertEqual(self.canvas.view_position(), fitted)
+
+    def test_hidden_unselected_shapes_no_longer_intercept_clicks(self):
+        grain = self.host.project.grains[0]
+        other = ((400, 100), (500, 100), (500, 200), (400, 200))
+        self.canvas.set_annotations(None, ((grain.id, grain.polygon.points), ("G2", other)))
+        self.canvas.set_selected("G1")
+        self.assertEqual(self.canvas._find_grain(QPointF(450, 150)), "G2")
+        menu = QMenu()
+        self.host.build_review_view_menu(menu)
+        next(item for item in menu.actions() if item.text() == "显示其他颗粒").setChecked(False)
+        self.assertIsNone(self.canvas._find_grain(QPointF(450, 150)))
+        self.assertEqual(self.canvas._find_grain(QPointF(200, 150)), "G1")
+
+    def test_toggling_fills_reveals_background_but_preserves_selection(self):
+        grain = self.host.project.grains[0]
+        self.canvas.set_annotations(None, ((grain.id, grain.polygon.points),))
+        self.canvas.set_selected(grain.id)
+        self.canvas.set_show_labels(False)
+        center = self.canvas._to_view((200, 150)).toPoint()
+        filled = self.canvas.grab().toImage().pixelColor(center)
+        self.canvas.set_annotation_fills(False)
+        unfilled = self.canvas.grab().toImage().pixelColor(center)
+        self.assertNotEqual(filled, unfilled)
+        self.assertEqual(unfilled.name(), "#202020")
+        self.assertEqual(self.canvas._find_grain(QPointF(200, 150)), grain.id)

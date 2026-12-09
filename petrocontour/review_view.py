@@ -13,6 +13,17 @@ class ReviewViewMixin:
         menu.addAction("定位到像素坐标…", self.review_go_to_coordinate)
         menu.addAction("记住当前视野", self.review_remember_view)
         menu.addAction("恢复记住的视野", self.review_restore_view)
+        menu.addSeparator()
+        self._review_toggle(menu, "显示其他颗粒", self.canvas.set_unselected_visible)
+        self._review_toggle(menu, "显示轮廓填色", self.canvas.set_annotation_fills)
+
+    @staticmethod
+    def _review_toggle(menu, text, callback):
+        item = menu.addAction(text)
+        item.setCheckable(True)
+        item.setChecked(True)
+        item.toggled.connect(callback)
+        return item
 
     def _review_selected_grain(self):
         grain = next(
