@@ -4,7 +4,7 @@ import math
 
 from PySide6.QtCore import QLocale, QSignalBlocker, Qt
 from PySide6.QtGui import QDoubleValidator
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QTableWidgetItem
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem
 
 
 class ReviewQueueMixin:
@@ -12,6 +12,7 @@ class ReviewQueueMixin:
         self._review_display = display
         self._review_status_labels = status_labels
         self._review_rows_by_id = {}
+        self._review_pending_ids = []
 
         filters = QHBoxLayout()
         self.review_status = QComboBox(self)
@@ -47,6 +48,18 @@ class ReviewQueueMixin:
         limits.addWidget(self.review_area_min, 1)
         limits.addWidget(self.review_area_max, 1)
         layout.addLayout(limits)
+
+        navigation = QHBoxLayout()
+        self.review_previous = QPushButton("上一个待复核", self)
+        self.review_next = QPushButton("下一个待复核", self)
+        self.review_confirm_advance = QPushButton("确认并继续", self)
+        for widget in (self.review_previous, self.review_next, self.review_confirm_advance):
+            widget.setEnabled(False)
+            navigation.addWidget(widget)
+        self.review_previous.clicked.connect(lambda: self._navigate_pending(-1))
+        self.review_next.clicked.connect(lambda: self._navigate_pending(1))
+        self.review_confirm_advance.clicked.connect(self._confirm_and_advance)
+        layout.addLayout(navigation)
 
     def _review_area_field(self, name):
         widget = QLineEdit(self, placeholderText=name)
@@ -114,6 +127,7 @@ class ReviewQueueMixin:
             headers = ["编号", "状态", "面积", "等效径"]
         table = self.grain_table
         self._review_rows_by_id = {m.grain_id: row for row, m in enumerate(measurements)}
+        self._review_pending_ids = [m.grain_id for m in measurements if m.status == "pending"]
         with QSignalBlocker(table):
             table.setHorizontalHeaderLabels(headers)
             table.clearSelection()
@@ -133,6 +147,7 @@ class ReviewQueueMixin:
             selected_row = self._review_rows_by_id.get(self.selection)
             if selected_row is not None:
                 table.selectRow(selected_row)
+        self._sync_pending_controls(self.selection)
 
     def _select_review_row(self, grain_id):
         table = self.grain_table
@@ -142,9 +157,42 @@ class ReviewQueueMixin:
             if row is not None:
                 table.selectRow(row)
                 table.scrollToItem(table.item(row, 0))
+        self._sync_pending_controls(grain_id)
 
     def _review_focus_id(self):
         rows = self.grain_table.selectionModel().selectedRows()
-        if rows:
-            return self.grain_table.item(rows[0].row(), 0).text()
-        return None
+        grain_id = self.grain_table.item(rows[0].row(), 0).text() if rows else None
+        self._sync_pending_controls(grain_id)
+        return grain_id
+
+    def _pending_neighbour(self, anchor, direction):
+        row = self._review_rows_by_id.get(anchor)
+        candidates = self._review_pending_ids if direction > 0 else reversed(self._review_pending_ids)
+        return next((grain_id for grain_id in candidates
+                     if row is None or direction * (self._review_rows_by_id[grain_id] - row) > 0), None)
+
+    def _sync_pending_controls(self, grain_id):
+        self.review_previous.setEnabled(self._pending_neighbour(grain_id, -1) is not None)
+        self.review_next.setEnabled(self._pending_neighbour(grain_id, 1) is not None)
+        self.review_confirm_advance.setEnabled(grain_id in self._review_pending_ids)
+
+    def _navigate_pending(self, direction):
+        grain_id = self._pending_neighbour(self.selection, direction)
+        if grain_id is not None:
+            self._select(grain_id)
+
+    def _confirm_and_advance(self):
+        current = self.selection
+        if current not in self._review_pending_ids or not self.project:
+            return
+        if not any(grain.id == current and not grain.confirmed for grain in self.project.grains):
+            return
+        following = self._pending_neighbour(current, 1) or self._pending_neighbour(None, 1)
+        self.confirm_selected()
+        self.update_timer.stop()
+        self.recalculate()
+        if following != current and following in self._review_pending_ids:
+            self._select(following)
+            self.notice(f"{current} 已确认，已切换到 {following}。")
+        else:
+            self.notice(f"{current} 已确认，当前列表没有更多待复核颗粒。")

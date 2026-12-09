@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,11 @@ class QueueHost(ReviewQueueMixin, QWidget):
             Measurement("SLIDE-b", "edge", area=2.0, equivalent_diameter=2.0),
             Measurement("G0020", "pending"),
         ])
+        self.project = SimpleNamespace(grains=[
+            SimpleNamespace(id=m.grain_id, confirmed=m.status != "pending") for m in self.analysis.measurements
+        ])
+        self.update_timer = SimpleNamespace(stop=lambda: None)
+        self.message = ""
         layout = QVBoxLayout(self)
         self.grain_table = QTableWidget(0, 4, self)
         self.grain_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -36,6 +42,23 @@ class QueueHost(ReviewQueueMixin, QWidget):
     def _select(self, grain_id):
         self.selection = grain_id
         self._select_review_row(grain_id)
+
+    def confirm_selected(self):
+        for grain in self.project.grains:
+            if grain.id == self.selection:
+                grain.confirmed = True
+
+    def recalculate(self):
+        confirmed = {grain.id for grain in self.project.grains if grain.confirmed}
+        self.analysis.measurements = [
+            replace(measurement, status="complete")
+            if measurement.status == "pending" and measurement.grain_id in confirmed else measurement
+            for measurement in self.analysis.measurements
+        ]
+        self._render_table()
+
+    def notice(self, text):
+        self.message = text
 
     def displayed_ids(self):
         return [self.grain_table.item(row, 0).text() for row in range(self.grain_table.rowCount())]
@@ -90,3 +113,27 @@ def test_area_bounds_are_inclusive_and_follow_the_current_analysis_unit(queue):
     assert queue.review_area_label.text() == "面积 µm²"
     assert queue.review_area_min.text() == queue.review_area_max.text() == ""
     assert len(queue.displayed_ids()) == 4
+
+
+def test_pending_navigation_respects_visible_queued_order(queue):
+    queue.review_status.setCurrentIndex(queue.review_status.findData("pending"))
+    queue.review_next.click()
+    assert queue.selection == "G0001"
+    assert not queue.review_previous.isEnabled()
+    queue.review_next.click()
+    assert queue.selection == "G0020"
+    assert not queue.review_next.isEnabled()
+    queue.review_previous.click()
+    assert queue.selection == "G0001"
+
+
+def test_confirm_advance_recovers_pending_queue_and_finishes_cleanly(queue):
+    queue.review_status.setCurrentIndex(queue.review_status.findData("pending"))
+    queue._select("G0001")
+    queue.review_confirm_advance.click()
+    assert queue.displayed_ids() == ["G0020"]
+    assert queue.selection == "G0020"
+    queue.review_confirm_advance.click()
+    assert queue.displayed_ids() == []
+    assert "没有更多" in queue.message
+    assert not queue.review_confirm_advance.isEnabled()
