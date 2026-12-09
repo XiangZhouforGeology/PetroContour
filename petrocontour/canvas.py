@@ -95,12 +95,13 @@ class AnnotationCanvas(QWidget):
     image_open_requested = Signal()
     image_file_dropped = Signal(str)
 
-    _MODES = {"select", "pan", "roi", "grain", "calibrate"}
+    _MODES = {"select", "pan", "roi", "grain", "calibrate", "review_cut"}
     _HINTS = {
         "pan": "拖动平移 · 滚轮缩放",
         "grain": "点击添加顶点 · 双击 / Enter 闭合 · Esc 取消",
         "roi": "沿有效分析区域描边 · 双击 / Enter 闭合",
         "calibrate": "依次点击标尺两端",
+        "review_cut": "依次点击分割线两端",
     }
 
     def __init__(self, parent: QWidget | None = None):
@@ -329,19 +330,20 @@ class AnnotationCanvas(QWidget):
         painter.setBrush(color)
         painter.drawEllipse(point, radius, radius)
 
-    def _line(self, painter: QPainter, points: tuple[Point, Point]) -> None:
+    def _line(self, painter: QPainter, points: tuple[Point, Point], color=_CALIBRATION) -> None:
         first, second = (self._to_view(point) for point in points)
-        painter.setPen(self._outline(_CALIBRATION, 2.4))
+        painter.setPen(self._outline(color, 2.4))
         painter.drawLine(first, second)
-        self._draw_point(painter, first, _CALIBRATION, 4)
-        self._draw_point(painter, second, _CALIBRATION, 4)
+        self._draw_point(painter, first, color, 4)
+        self._draw_point(painter, second, color, 4)
 
     def _paint_draft(self, painter: QPainter) -> None:
         color = _AMBER if self._mode == "roi" else _MINT
-        if self._mode == "calibrate":
+        if self._mode in {"calibrate", "review_cut"}:
+            color = _CALIBRATION if self._mode == "calibrate" else _AMBER
             if self._hover is not None:
-                self._line(painter, (self._draft[0], self._hover))
-            self._draw_point(painter, self._to_view(self._draft[0]), _CALIBRATION, 4)
+                self._line(painter, (self._draft[0], self._hover), color)
+            self._draw_point(painter, self._to_view(self._draft[0]), color, 4)
             return
         vertices = [self._to_view(point) for point in self._draft]
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -533,11 +535,14 @@ class AnnotationCanvas(QWidget):
                 self.selection_changed.emit(self._selected)
                 self.update()
         elif self._image_rect.contains(scene):
-            if self._mode == "calibrate" and self._draft:
+            if self._mode in {"calibrate", "review_cut"} and self._draft:
                 if (self._to_view(self._draft[0]) - view).manhattanLength() > 3.5:
                     points = self._draft[0], _xy(scene)
                     self._draft.clear()
-                    self.calibration_drawn.emit(points)
+                    if self._mode == "calibrate":
+                        self.calibration_drawn.emit(points)
+                    else:
+                        self.polygon_drawn.emit(self._mode, points)
                     self.update()
             elif self._mode in {"roi", "grain"} and len(self._draft) >= 3 and (
                 self._to_view(self._draft[0]) - view

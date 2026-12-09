@@ -16,6 +16,7 @@ from . import __version__
 from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
+from .review_edit import ReviewEditMixin
 from .theme import STYLESHEET
 
 
@@ -109,7 +110,7 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(QMainWindow):
+class MainWindow(ReviewEditMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -319,6 +320,7 @@ class MainWindow(QMainWindow):
         self.delete_btn = button("删除颗粒", lambda: self.delete_grain(self.selection))
         actions.addWidget(self.confirm_btn)
         actions.addWidget(self.delete_btn)
+        self._build_review_edit(actions)
         layout.addLayout(actions)
         return panel
 
@@ -554,6 +556,9 @@ class MainWindow(QMainWindow):
     def _accept_polygon(self, mode, points):
         if not self.project:
             return
+        if mode == "review_cut":
+            self._apply_review_cut(points)
+            return
         try:
             polygon = Polygon(points)
         except ValueError as error:
@@ -788,6 +793,7 @@ class MainWindow(QMainWindow):
         measurement = next((m for m in self.analysis.measurements if m.grain_id == self.selection), None) if self.analysis else None
         self.confirm_btn.setEnabled(bool(measurement and measurement.status == "pending"))
         self.delete_btn.setEnabled(bool(self.selection))
+        self.review_button.setEnabled(self._review_grain() is not None)
         if not measurement:
             self.grain_detail.setText("从图像或表中选择颗粒查看测量值。")
         elif measurement.status == "pending":
