@@ -35,10 +35,13 @@ python -m venv .venv
 
 ```powershell
 .\scripts\build_windows.ps1 -Python .\.venv\Scripts\python.exe
-.\scripts\test_windows_installer.ps1 -Installer .\dist\PetroContour-0.1.0-windows-x64-setup.exe
+$version = .\.venv\Scripts\python.exe -c "from petrocontour import __version__; print(__version__)"
+.\scripts\test_windows_installer.ps1 -Installer ".\dist\PetroContour-$version-windows-x64-setup.exe"
 ```
 
 仓库从主分支提交运行 Windows 单元测试。从版本标签构建安装程序，并验证安装、启动、升级和卸载。研究数据与程序版本共同记录在复核报告中。
+
+应用、安装包与新验证报告的版本统一取自 `petrocontour/__init__.py`。从 v0.1.3 开始，每次提交前将补丁版本加 1，例如下一次提交使用 v0.1.4。
 
 - [测试与复核口径](docs/VALIDATION.md)
 - [版本与工作计划](docs/ROADMAP.md)

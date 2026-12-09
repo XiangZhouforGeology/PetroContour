@@ -286,7 +286,7 @@ def run(photo_path, shapes_path, java, ij_jar, output, raw_candidates=False):
     crop = photo.image.crop(bounds)
     crop.save(output / "PL29-ROI-original-pixels.png")
     report = {
-        "study_version": "0.0.1", "source": photo.path.name, "source_sha256": photo_hash,
+        "study_version": __version__, "source": photo.path.name, "source_sha256": photo_hash,
         "source_dimensions": photo.image.size, "attached_panorama_is_stitched": True,
         "calibration": {"known_distance_mm": 1.0, "lines": SCALE_LINES, "mm_per_px": scale},
         "original_crop_bounds": bounds,
