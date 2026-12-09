@@ -5,9 +5,9 @@ from zipfile import ZipFile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QScrollArea
 import pytest
 
 from petrocontour.core import Photo, Polygon
@@ -199,3 +199,27 @@ def test_mask_exports_include_exact_roi_and_only_confirmed_grains(workbench, tmp
         assert bundle.read("roi-mask.png") == (tmp_path / "有效区掩膜.png").read_bytes()
     with Image.open(tmp_path / "有效区掩膜.png") as mask:
         assert mask.getpixel((15, 15)) and not mask.getpixel((35, 35)) and not mask.getpixel((95, 35))
+
+
+def test_minimum_window_retains_full_controls_in_scrollable_review_inspector(workbench):
+    window, project = workbench
+    grain = project.add_grain(rectangle(10, 10, 30, 30), confirmed=False)
+    window.recalculate()
+    window._select(grain.id)
+    window.resize(window.minimumSize())
+    QApplication.processEvents()
+    inspector = next(scroll for scroll in window.findChildren(QScrollArea)
+                     if scroll.isAncestorOf(window.grain_table))
+    assert inspector.verticalScrollBar().maximum() > 0
+    assert inspector.horizontalScrollBar().maximum() == 0
+    assert window.metrics["pending"].height() >= window.metrics["pending"].sizeHint().height()
+    assert window.review_next.width() >= window.review_next.minimumSizeHint().width()
+    for control in (window.review_next, window.grain_table, window.review_button):
+        host = inspector.viewport() if inspector.isAncestorOf(control) else window
+        if host is not window:
+            top = control.mapTo(inspector.widget(), QPoint(0, 0)).y()
+            inspector.verticalScrollBar().setValue(top + (control.height() - host.height()) // 2)
+            QApplication.processEvents()
+        bounds = QRect(control.mapTo(host, QPoint(0, 0)), control.size())
+        assert host.rect().contains(bounds)
+    assert window.review_button.isEnabled()

@@ -7,8 +7,8 @@ from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
+    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
     QTableWidget, QVBoxLayout, QWidget,
 )
 
@@ -279,9 +279,8 @@ class MainWindow(
 
     def _build_right(self):
         panel = frame("inspector")
-        panel.setMinimumWidth(277)
-        panel.setMaximumWidth(380)
         layout = QVBoxLayout(panel)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(12, 11, 12, 11)
         layout.setSpacing(7)
         layout.addWidget(label("测量与统计", "section"))
@@ -334,7 +333,15 @@ class MainWindow(
         self._build_review_edit(actions)
         layout.addLayout(actions)
         self._build_review_marks(layout)
-        return panel
+        scroll = QScrollArea(objectName="inspectorScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(340)
+        scroll.setMaximumWidth(396)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(panel)
+        return scroll
 
     def _create_menu(self):
         def action(menu, title, callback, shortcut=None):
