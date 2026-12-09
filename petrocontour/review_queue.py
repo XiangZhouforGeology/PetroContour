@@ -1,7 +1,10 @@
 """Particle table views that leave the original image annotations intact."""
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QTableWidgetItem
+import math
+
+from PySide6.QtCore import QLocale, QSignalBlocker, Qt
+from PySide6.QtGui import QDoubleValidator
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QTableWidgetItem
 
 
 class ReviewQueueMixin:
@@ -24,17 +27,88 @@ class ReviewQueueMixin:
         self.review_status.currentIndexChanged.connect(self._render_table)
         self.review_search.textChanged.connect(self._render_table)
 
+        self._review_area_context = None
+        self.review_order = QComboBox(self)
+        self.review_order.setAccessibleName("颗粒数值排序")
+        for label, order in (
+            ("默认顺序", None), ("面积从小到大", ("area", False)), ("面积从大到小", ("area", True)),
+            ("等效径从小到大", ("equivalent_diameter", False)),
+            ("等效径从大到小", ("equivalent_diameter", True)),
+        ):
+            self.review_order.addItem(label, order)
+        self.review_order.currentIndexChanged.connect(self._render_table)
+        layout.addWidget(self.review_order)
+
+        limits = QHBoxLayout()
+        self.review_area_label = QLabel("面积", self)
+        limits.addWidget(self.review_area_label)
+        self.review_area_min = self._review_area_field("下限")
+        self.review_area_max = self._review_area_field("上限")
+        limits.addWidget(self.review_area_min, 1)
+        limits.addWidget(self.review_area_max, 1)
+        layout.addLayout(limits)
+
+    def _review_area_field(self, name):
+        widget = QLineEdit(self, placeholderText=name)
+        widget.setAccessibleName(f"面积{name}")
+        widget.setToolTip("包含边界值。无已测面积的颗粒不参与此筛选。")
+        validator = QDoubleValidator(0, 1e300, 12, widget)
+        locale = QLocale.c()
+        locale.setNumberOptions(QLocale.NumberOption.RejectGroupSeparator)
+        validator.setLocale(locale)
+        widget.setValidator(validator)
+        widget.textChanged.connect(self._render_table)
+        return widget
+
+    def _review_sync_area_unit(self, unit):
+        context = id(getattr(self, "project", None)), unit
+        if self._review_area_context is not None and self._review_area_context != context:
+            with QSignalBlocker(self.review_area_min), QSignalBlocker(self.review_area_max):
+                self.review_area_min.clear()
+                self.review_area_max.clear()
+        self._review_area_context = context
+        self.review_area_label.setText(f"面积 {unit}²" if unit else "面积")
+
+    def _review_area_bounds(self):
+        lower, upper = self.review_area_min, self.review_area_max
+        if not (lower.text() or upper.text()):
+            return None, None
+        entries = (lower, upper)
+        valid = all(not field.text() or field.hasAcceptableInput() for field in entries)
+        if valid:
+            low = float(lower.text()) if lower.text() else 0.0
+            high = float(upper.text()) if upper.text() else math.inf
+            if low <= high:
+                return (low, high), None
+        return None, "面积下限应小于或等于上限。"
+
     def _review_measurements(self):
         measurements = self.analysis.measurements if self.analysis else ()
         status = self.review_status.currentData()
         query = self.review_search.text().strip().casefold()
-        return [m for m in measurements
-                if (status is None or m.status == status) and query in m.grain_id.casefold()]
+        filtered = [m for m in measurements
+                    if (status is None or m.status == status) and query in m.grain_id.casefold()]
+        bounds, error = self._review_area_bounds()
+        self.review_area_label.setToolTip(error or "当前分析单位。")
+        if error:
+            self.review_area_label.setText("面积范围无效")
+            return []
+        if bounds:
+            low, high = bounds
+            filtered = [m for m in filtered if m.area is not None and low <= m.area <= high]
+        order = self.review_order.currentData()
+        if order is None:
+            return filtered
+        field, descending = order
+        measured = [m for m in filtered if getattr(m, field) is not None]
+        missing = [m for m in filtered if getattr(m, field) is None]
+        return sorted(measured, key=lambda m: getattr(m, field), reverse=descending) + missing
 
     def _render_review_rows(self):
+        unit = self.analysis.summary.unit if self.analysis else None
+        self._review_sync_area_unit(unit)
         measurements = self._review_measurements()
-        if self.analysis:
-            unit = self.analysis.summary.unit
+        if unit:
             headers = ["编号", "状态", f"面积 {unit}²", f"等效径 {unit}"]
         else:
             headers = ["编号", "状态", "面积", "等效径"]

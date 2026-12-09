@@ -69,3 +69,24 @@ def test_case_insensitive_id_search_combines_with_status(queue):
     queue.review_status.setCurrentIndex(queue.review_status.findData("complete"))
     assert queue.displayed_ids() == []
     assert queue.selection == "SLIDE-b"
+
+
+def test_numeric_sort_puts_missing_measurements_last_in_both_directions(queue):
+    queue.review_order.setCurrentIndex(1)
+    assert queue.displayed_ids() == ["SLIDE-b", "G0100", "G0001", "G0020"]
+    queue.review_order.setCurrentIndex(2)
+    assert queue.displayed_ids() == ["G0100", "SLIDE-b", "G0001", "G0020"]
+
+
+def test_area_bounds_are_inclusive_and_follow_the_current_analysis_unit(queue):
+    assert queue.review_area_label.text() == "面积 mm²"
+    queue.review_area_min.setText("2")
+    queue.review_area_max.setText("2")
+    assert queue.displayed_ids() == ["SLIDE-b"]
+    queue.review_area_min.setText("3")
+    assert queue.displayed_ids() == []
+    queue.analysis.summary.unit = "µm"
+    queue._render_table()
+    assert queue.review_area_label.text() == "面积 µm²"
+    assert queue.review_area_min.text() == queue.review_area_max.text() == ""
+    assert len(queue.displayed_ids()) == 4
