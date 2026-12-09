@@ -363,6 +363,8 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQu
         action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
         self.review_workspace_menu = self.menuBar().addMenu("复核")
         self.build_review_view_menu(self.review_workspace_menu)
+        self.review_workspace_menu.addSeparator()
+        self._add_review_mark_filters(self.review_workspace_menu)
         self.history_action = action(self.review_workspace_menu, "编辑记录…", self._open_review_history)
         self._sync_history_controls()
         help_menu = self.menuBar().addMenu("帮助")

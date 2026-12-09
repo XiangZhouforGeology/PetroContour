@@ -133,8 +133,17 @@ class ReviewQueueMixin:
         measurements = self.analysis.measurements if self.analysis else ()
         status = self.review_status.currentData()
         query = self.review_search.text().strip().casefold()
+        flag_action = getattr(self, "review_flag_filter", None)
+        note_action = getattr(self, "review_note_search", None)
+        flagged_only = flag_action is not None and flag_action.isChecked()
+        search_notes = note_action is not None and note_action.isChecked()
+        details = self.project.grains if (flagged_only or search_notes) and self.project else ()
+        flagged_ids = {grain.id for grain in details if grain.review_flagged} if flagged_only else set()
+        note_ids = {grain.id for grain in details if query in grain.review_note.casefold()} if search_notes else set()
         filtered = [m for m in measurements
-                    if (status is None or m.status == status) and query in m.grain_id.casefold()]
+                    if (status is None or m.status == status)
+                    and (not flagged_only or m.grain_id in flagged_ids)
+                    and (query in m.grain_id.casefold() or m.grain_id in note_ids)]
         bounds, error = self._review_area_bounds()
         self.review_area_label.setToolTip(error or "当前分析单位。")
         if error:

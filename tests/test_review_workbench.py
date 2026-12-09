@@ -129,3 +129,23 @@ def test_mark_note_and_merge_roundtrip_in_project(workbench, tmp_path):
     window.undo()
     assert project.grains[1].review_flagged
     assert project.grains[1].review_note == "相界需要进一步核对"
+
+
+def test_flag_filter_and_note_search_intersect_with_status(workbench):
+    window, project = workbench
+    first = project.add_grain(rectangle(10, 10, 30, 30), confirmed=False)
+    second = project.add_grain(rectangle(50, 40, 70, 60))
+    window._select(first.id)
+    window._toggle_review_flag()
+    window._update_review_mark(project.grains[0], "更新备注", review_note="PL29 相界")
+    window._update_review_mark(second, "更新备注", review_note="PL29 对照")
+    window.recalculate()
+    window.review_search.setText("pl29")
+    assert window.grain_table.rowCount() == 0
+    window.review_note_search.setChecked(True)
+    assert window.grain_table.rowCount() == 2
+    window.review_flag_filter.setChecked(True)
+    assert window.grain_table.rowCount() == 1
+    assert window.grain_table.item(0, 0).text() == first.id
+    window.review_status.setCurrentIndex(window.review_status.findData("complete"))
+    assert window.grain_table.rowCount() == 0

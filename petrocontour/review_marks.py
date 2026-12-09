@@ -7,6 +7,13 @@ from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit
 
 
 class ReviewMarksMixin:
+    def _add_review_mark_filters(self, menu):
+        self.review_flag_filter = menu.addAction("只看待跟进颗粒")
+        self.review_note_search = menu.addAction("同时搜索复核备注")
+        for action in (self.review_flag_filter, self.review_note_search):
+            action.setCheckable(True)
+            action.toggled.connect(self._render_table)
+
     def _build_review_marks(self, layout):
         self.review_mark_summary = QLabel(objectName="subtle")
         self.review_mark_summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -37,7 +44,7 @@ class ReviewMarksMixin:
             return
         self._record_revision(title)
         self.project.grains = [updated if item.id == grain.id else item for item in self.project.grains]
-        self._refresh_details()
+        self._render_table()
         self.notice(title)
 
     def _edit_review_note(self):
