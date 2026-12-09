@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from petrocontour.core import Calibration, Grain, Polygon, analyze
+from petrocontour.csd import calculate_csd
+from petrocontour.csd_inputs import CSDInput, SizeRecord, from_analysis
 from scripts.imagej_measure import measure_masks
 from scripts.review_pl29 import apply_review, compare_runs
 from scripts.validate_pl29 import export_shared_masks, pair_measurements
@@ -176,3 +178,35 @@ def test_local_pl29_review_replays_measured_typical_cases():
         m.status == "complete" and round(m.area / scale_area) >= equivalent
         for m in results.values()
     ) == 696
+
+
+def test_local_pl29_csd_matches_imagej_on_fixed_shape_and_bins(tmp_path):
+    path = os.environ.get("PETROCONTOUR_PL29_REVIEW")
+    java = os.environ.get("PETROCONTOUR_IMAGEJ_JAVA")
+    jar = os.environ.get("PETROCONTOUR_IMAGEJ_JAR")
+    if not all((path, java, jar)):
+        pytest.skip("Configure the private PL29 fixture and ImageJ paths.")
+    root = Path(path)
+    baseline, large, north, south = (
+        json.loads((root / name).read_text(encoding="utf-8-sig"))
+        for name in ("baseline-figure9.json", "large_edits.json", "north_edits.json", "south_edits.json")
+    )
+    revised = apply_review(baseline, large, [north, south])
+    grains, roi, analysis = measure(revised)
+    scale = revised["scale_mm_per_pixel"]
+    manifest, statuses, _ = export_shared_masks(tmp_path, revised["width"], revised["height"], roi, grains)
+    paired, summary = pair_measurements(analysis, measure_masks(manifest, Path(java), Path(jar)), statuses, scale)
+    imagej = CSDInput(tuple(SizeRecord(row["grain_id"], row["imagej_major_mm"], row["imagej_minor_mm"])
+                           for row in paired if row["status"] == "complete"),
+                     summary["roi_area_px2"] * scale ** 2, "PL29", "ImageJ")
+    native = from_analysis(analysis)
+    edges = [10 ** (n / 4) for n in range(-6, 3)]
+    settings = {"shape": (0.5, 0.6, 1.0), "edges": edges, "bootstrap": 0}
+    expected, expected_metadata = calculate_csd(native, **settings)
+    actual, actual_metadata = calculate_csd(imagej, **settings)
+    assert [row["observed_count"] for row in actual] == [28, 34, 23, 261, 253, 147, 12, 1]
+    assert [row["observed_count"] for row in actual] == [row["observed_count"] for row in expected]
+    assert [row["population_density_per_mm4"] for row in actual] == pytest.approx(
+        [row["population_density_per_mm4"] for row in expected]
+    )
+    assert actual_metadata["fit"]["slope"] == pytest.approx(expected_metadata["fit"]["slope"])

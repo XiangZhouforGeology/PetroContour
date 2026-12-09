@@ -1,6 +1,19 @@
 # PetroContour
 
-PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量工作台。导入显微照片，标定比例尺，圈定有效区域，逐颗勾画或复核轮廓，再导出可以回查原图的测量与统计结果。
+PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量工作台。软件可将岩相照片、颗粒掩膜或已有测量换算到同一物理尺度，导出晶体粒度分布（CSD）分箱表和矢量曲线。
+
+## 自动 CSD
+
+打开 **分析 → 自动 CSD…**，选择输入和输出目录。照片需要毫米/像素标尺与有效分析区。使用已有 ROI JSON，或在整张图都有效时选用全图。测量表需要有物理单位的长轴、短轴和有效分析面积。设定参数后，分割、测量、分箱、立体校正和导出可在后台完成，无需逐颗参与。
+
+| 输入 | 支持的文件及主要条件 |
+| --- | --- |
+| 岩相照片 | JPG、PNG、TIFF、BMP，支持单张原图或已有拼接图 |
+| 颗粒掩膜 | 二值图或整数标签图，带标尺及 ROI 掩膜、全图区域或实际分析面积 |
+| 逐粒测量 | ImageJ CSV、TSV、TXT、XLSX，或 PetroContour 测量 ZIP |
+| 已有项目 | PetroContour `.pcproj` 或包含逐粒数据的 CSDCorrections `.csd` |
+
+输出有 `csd_table.csv`、`csd_curve.svg`、`csd_metadata.json` 和标准化的逐粒测量表。原图输入另导出分割预览。原图分割受阈值和矿物光学表现影响。立体校正采用随机取向椭球模型，模型假设和拟合诊断随结果导出。 [自动 CSD 使用与结果口径](docs/CSD.md)
 
 ## 安装与使用
 
@@ -41,7 +54,7 @@ $version = .\.venv\Scripts\python.exe -c "from petrocontour import __version__; 
 
 仓库从主分支提交运行 Windows 单元测试。从版本标签构建安装程序，并验证安装、启动、升级和卸载。研究数据与程序版本共同记录在复核报告中。
 
-应用、安装包与新验证报告的版本统一取自 `petrocontour/__init__.py`。从 v0.1.3 开始，每次提交前将补丁版本加 1，例如下一次提交使用 v0.1.4。
+应用、安装包与新验证报告的版本统一取自 `petrocontour/__init__.py`。每次提交前将补丁版本加 1。
 
 - [测试与复核口径](docs/VALIDATION.md)
 - [版本与工作计划](docs/ROADMAP.md)

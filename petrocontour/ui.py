@@ -346,12 +346,23 @@ class MainWindow(QMainWindow):
         action(edit, "清除比例尺", self.clear_calibration)
         action(edit, "使用整图作分析区", self.clear_roi)
         action(edit, "阈值候选…", self.suggest)
+        edit.addSeparator()
+        action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
         help_menu = self.menuBar().addMenu("帮助")
         action(help_menu, "打开岩相示例", self.open_demo)
         action(help_menu, "关于 PetroContour", self.about)
 
     def notice(self, text):
         self.message.setText(text)
+
+    def open_csd(self):
+        from .csd_dialog import CsdDialog
+
+        source = self.photo.path if self.photo is not None else None
+        dialog = CsdDialog(self, source)
+        dialog.exec()
+        if dialog.result_paths:
+            self.notice("CSD 结果已导出。")
 
     def fail(self, title, error):
         self.notice(title)

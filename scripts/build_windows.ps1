@@ -87,7 +87,11 @@ VSVersionInfo(
         $packageArgs += @("--icon", $icon)
     }
     $packageNames = & $pythonPath -c "from importlib.metadata import distributions; print('\n'.join(d.metadata['Name'].lower().replace('_','-') for d in distributions() if d.metadata['Name']))"
-    foreach ($dependency in @("PySide6", "PySide6-Essentials", "PySide6-Addons", "shiboken6", "Pillow", "numpy", "PyInstaller")) {
+    foreach ($dependency in @(
+        "PySide6", "PySide6-Essentials", "PySide6-Addons", "shiboken6", "Pillow", "numpy", "PyInstaller",
+        "matplotlib", "contourpy", "cycler", "fonttools", "kiwisolver", "packaging", "pyparsing",
+        "python-dateutil", "six", "openpyxl", "et-xmlfile"
+    )) {
         if ($dependency.ToLowerInvariant() -in $packageNames) {
             $packageArgs += @("--copy-metadata", $dependency)
         }

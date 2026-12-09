@@ -9,11 +9,18 @@ from . import __version__
 
 
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["csd"]:
+        from .csd_workflow import main as csd_main
+
+        return csd_main(argv[1:])
     parser = argparse.ArgumentParser(prog="PetroContour")
     parser.add_argument("--version", action="version", version=f"PetroContour {__version__}")
     parser.add_argument("--demo", action="store_true", help="open the included basalt teaching image")
     parser.add_argument("--smoke", action="store_true", help="validate the packaged desktop workflow")
     parser.add_argument("--screenshot", metavar="PNG", type=Path, help="render the demo workspace to a PNG")
+    parser.epilog = "Run PetroContour csd --help to calculate and export a crystal size distribution."
     args = parser.parse_args(argv)
     if args.smoke:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

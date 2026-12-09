@@ -203,7 +203,7 @@ def _touches_roi_boundary(mask: np.ndarray, x: int, y: int, roi: np.ndarray) -> 
 
 
 def _measure(
-    grain: Grain,
+    grain_id: str,
     mask: np.ndarray,
     x: int,
     y: int,
@@ -219,7 +219,7 @@ def _measure(
     cy = float(rows @ centers_y / count)
     area = count * scale_x * scale_y
     common = {
-        "grain_id": grain.id, "status": "edge" if edge else "complete", "area": area,
+        "grain_id": grain_id, "status": "edge" if edge else "complete", "area": area,
         "centroid_x": cx * scale_x, "centroid_y": cy * scale_y,
         "centroid_x_px": cx, "centroid_y_px": cy,
     }
@@ -293,7 +293,7 @@ def analyze(
         union[cropped] |= inside
         edge = count < total or _touches_roi_boundary(inside, x, y, valid)
         results.append(_measure(
-            grain, inside, x, y, count, spacing.x_per_pixel, spacing.y_per_pixel, edge,
+            grain.id, inside, x, y, count, spacing.x_per_pixel, spacing.y_per_pixel, edge,
         ))
     target = int(np.count_nonzero(union))
     counts = {status: 0 for status in ("complete", "edge", "pending", "outside", "empty")}
