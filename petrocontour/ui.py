@@ -16,6 +16,7 @@ from . import __version__
 from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
+from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
 from .review_history import ReviewHistoryMixin
 from .review_marks import ReviewMarksMixin
@@ -674,9 +675,14 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQu
         polarity = QComboBox()
         polarity.addItems(["亮颗粒", "暗颗粒"])
         minimum = QSpinBox(minimum=1, maximum=1000000, value=50)
+        keep_pending = QCheckBox("保留现有待复核候选", checked=True)
+        duplicate_cutoff = QSpinBox(minimum=50, maximum=100, value=90, suffix="%")
+        duplicate_cutoff.setToolTip("新轮廓被单个已保留轮廓覆盖达此比例时，视为重复。")
         form.addRow("灰度阈值", threshold)
         form.addRow("目标对比", polarity)
         form.addRow("最小面积（px²）", minimum)
+        form.addRow("重复覆盖阈值", duplicate_cutoff)
+        form.addRow(keep_pending)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -687,16 +693,27 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQu
         except (ValueError, RuntimeError) as error:
             self.fail("候选提取失败", error)
             return
+        self._apply_review_candidates(candidates, keep_pending.isChecked(), duplicate_cutoff.value() / 100)
+
+    def _apply_review_candidates(self, candidates, keep_pending, duplicate_coverage):
         if not candidates:
             self.notice("未找到满足条件的候选。")
             return
-        self._record_revision()
-        self.project.grains = [grain for grain in self.project.grains if grain.confirmed]
-        for polygon in candidates:
-            self.project.add_grain(polygon, confirmed=False)
-        self._refresh_annotations()
-        self.set_mode("select")
-        self.notice(f"生成了 {len(candidates)} 个新候选，已更新待复核列表。")
+        plan = plan_candidates(
+            self.project.grains, candidates, self.photo.width, self.photo.height,
+            keep_pending=keep_pending, duplicate_coverage=duplicate_coverage,
+        )
+        if plan.changed:
+            self._record_revision("更新待复核候选")
+            self.project.grains = list(plan.retained)
+            for polygon in plan.additions:
+                self.project.add_grain(polygon, confirmed=False)
+            self._refresh_annotations()
+            self.set_mode("select")
+        self.notice(
+            f"新增 {len(plan.additions)} 个候选，跳过 {plan.duplicate_count} 个重复项、"
+            f"{plan.empty_count} 个空轮廓，替换 {plan.removed_pending} 个旧候选。"
+        )
 
     def confirm_selected(self):
         if not self.project or not self.selection:

@@ -149,3 +149,18 @@ def test_flag_filter_and_note_search_intersect_with_status(workbench):
     assert window.grain_table.item(0, 0).text() == first.id
     window.review_status.setCurrentIndex(window.review_status.findData("complete"))
     assert window.grain_table.rowCount() == 0
+
+
+def test_rerunning_candidates_keeps_pending_by_default_and_undoes_as_one_edit(workbench):
+    window, project = workbench
+    accepted = project.add_grain(rectangle(10, 10, 30, 30))
+    pending = project.add_grain(rectangle(45, 10, 65, 30), confirmed=False)
+    novel = rectangle(40, 45, 60, 70)
+    window._apply_review_candidates([accepted.polygon, pending.polygon, novel], True, 0.9)
+    assert [g.polygon for g in project.grains] == [accepted.polygon, pending.polygon, novel]
+    assert len(window.history) == 1
+    window.undo()
+    assert project.grains == [accepted, pending]
+    window._apply_review_candidates([novel], False, 0.9)
+    assert project.grains[0] == accepted
+    assert pending not in project.grains and project.grains[1].polygon == novel
