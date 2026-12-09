@@ -139,6 +139,8 @@ class AnnotationCanvas(QWidget):
         self._show_labels = True
         self._show_unselected = True
         self._show_fills = True
+        self._show_roi = True
+        self._show_calibration = True
         self._edit: tuple[object, int, list[Point]] | None = None
         self._pan_start: QPointF | None = None
         self._pan_offset = QPointF()
@@ -225,6 +227,14 @@ class AnnotationCanvas(QWidget):
 
     def set_annotation_fills(self, enabled: bool) -> None:
         self._show_fills = enabled
+        self.update()
+
+    def set_roi_visible(self, enabled: bool) -> None:
+        self._show_roi = enabled
+        self.update()
+
+    def set_calibration_visible(self, enabled: bool) -> None:
+        self._show_calibration = enabled
         self.update()
 
     def cancel_drawing(self) -> None:
@@ -464,7 +474,7 @@ class AnnotationCanvas(QWidget):
         painter.setTransform(transform)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom < 3.0)
         self._paint_image(painter, visible)
-        if not self._roi.isEmpty():
+        if self._show_roi and not self._roi.isEmpty():
             painter.setPen(self._outline(_AMBER, 2, True))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(self._roi)
@@ -483,7 +493,7 @@ class AnnotationCanvas(QWidget):
             points = self._edit[2] if self._edit is not None else selected.exterior
             for point in points:
                 self._draw_point(painter, self._to_view(point), _WHITE, 3.8)
-        if self._calibration is not None:
+        if self._show_calibration and self._calibration is not None:
             self._line(painter, self._calibration)
         if self._draft:
             self._paint_draft(painter)

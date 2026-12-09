@@ -16,6 +16,8 @@ class ReviewViewMixin:
         menu.addSeparator()
         self._review_toggle(menu, "显示其他颗粒", self.canvas.set_unselected_visible)
         self._review_toggle(menu, "显示轮廓填色", self.canvas.set_annotation_fills)
+        self._review_toggle(menu, "显示有效区边界", self.canvas.set_roi_visible)
+        self._review_toggle(menu, "显示比例尺标定线", self.canvas.set_calibration_visible)
 
     @staticmethod
     def _review_toggle(menu, text, callback):
