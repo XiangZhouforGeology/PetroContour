@@ -5,7 +5,9 @@ import math
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QLocale, QSignalBlocker, Qt
 from PySide6.QtGui import QDoubleValidator
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QTableWidgetItem,
+)
 
 
 class ReviewQueueMixin:
@@ -76,6 +78,22 @@ class ReviewQueueMixin:
         self.review_batch_confirm.clicked.connect(self._batch_confirm_review_rows)
         self.review_batch_delete.clicked.connect(self._batch_delete_review_rows)
         layout.addLayout(batch)
+
+        progress = QHBoxLayout()
+        self.review_requeue = QPushButton("移回待复核", self)
+        self.review_requeue.setEnabled(False)
+        self.review_requeue.clicked.connect(self._requeue_selected_review_rows)
+        self.review_progress = QProgressBar(self)
+        self.review_progress.setAccessibleName("颗粒复核进度")
+        self.review_progress.setRange(0, 1)
+        self.review_progress.setValue(0)
+        self.review_progress.setFormat("暂无颗粒")
+        progress.addWidget(self.review_requeue)
+        progress.addWidget(self.review_progress, 1)
+        layout.addLayout(progress)
+        self.review_counts = QLabel("可见 0 / 0 · 待复核 0", self)
+        self.review_counts.setAccessibleName("可见与待复核颗粒数")
+        layout.addWidget(self.review_counts)
 
     def _review_area_field(self, name):
         widget = QLineEdit(self, placeholderText=name)
@@ -175,6 +193,7 @@ class ReviewQueueMixin:
             active_row = self._review_rows_by_id.get(self.selection)
             if active_row is not None:
                 selection.setCurrentIndex(model.index(active_row, 0), QItemSelectionModel.SelectionFlag.NoUpdate)
+        self._sync_review_progress()
         self._sync_pending_controls(self.selection)
 
     def _select_review_row(self, grain_id):
@@ -214,6 +233,17 @@ class ReviewQueueMixin:
         self.review_select_visible.setEnabled(bool(self._review_rows_by_id))
         self.review_batch_confirm.setEnabled(any(grain_id in selected for grain_id in self._review_pending_ids))
         self.review_batch_delete.setEnabled(bool(selected))
+        grains = self.project.grains if self.project else ()
+        self.review_requeue.setEnabled(any(grain.id in selected and grain.confirmed for grain in grains))
+
+    def _sync_review_progress(self):
+        grains = self.project.grains if self.project else ()
+        confirmed = sum(grain.confirmed for grain in grains)
+        total = len(grains)
+        self.review_progress.setRange(0, max(1, total))
+        self.review_progress.setValue(confirmed)
+        self.review_progress.setFormat("已确认 %v / %m" if total else "暂无颗粒")
+        self.review_counts.setText(f"可见 {len(self._review_rows_by_id)} / {total} · 待复核 {total - confirmed}")
 
     def _navigate_pending(self, direction):
         grain_id = self._pending_neighbour(self.selection, direction)
@@ -261,3 +291,12 @@ class ReviewQueueMixin:
         removed = len(self.project.grains) - len(grains)
         if removed:
             self._apply_review_batch(grains, f"已删除 {removed} 个颗粒。可撤销恢复。")
+
+    def _requeue_selected_review_rows(self):
+        if not self.project:
+            return
+        selected = set(self._selected_review_ids())
+        accepted = {grain.id for grain in self.project.grains if grain.id in selected and grain.confirmed}
+        if accepted:
+            grains = [replace(grain, confirmed=False) if grain.id in accepted else grain for grain in self.project.grains]
+            self._apply_review_batch(grains, f"已将 {len(accepted)} 个颗粒移回待复核。可撤销恢复。")

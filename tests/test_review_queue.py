@@ -178,3 +178,26 @@ def test_batch_delete_excludes_hidden_selection_and_undo_restores_all(queue):
     assert len(queue.history) == 1
     queue.undo()
     assert queue.displayed_ids() == ["G0001", "G0020"]
+
+
+def test_requeue_moves_only_selected_confirmed_and_is_undoable(queue):
+    queue.review_status.setCurrentIndex(queue.review_status.findData("complete"))
+    queue.review_select_visible.click()
+    queue.review_requeue.click()
+    assert queue.displayed_ids() == []
+    assert {grain.id for grain in queue.project.grains if grain.confirmed} == {"SLIDE-b"}
+    assert len(queue.history) == 1
+    queue.undo()
+    assert queue.displayed_ids() == ["G0100"]
+
+
+def test_queue_counts_follow_filter_and_review_edits(queue):
+    assert queue.review_progress.value() == 2
+    assert queue.review_progress.maximum() == 4
+    assert queue.review_counts.text() == "可见 4 / 4 · 待复核 2"
+    queue.review_status.setCurrentIndex(queue.review_status.findData("pending"))
+    assert queue.review_counts.text() == "可见 2 / 4 · 待复核 2"
+    queue.review_select_visible.click()
+    queue.review_batch_confirm.click()
+    assert queue.review_progress.value() == 4
+    assert queue.review_counts.text() == "可见 0 / 4 · 待复核 0"
