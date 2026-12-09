@@ -1,25 +1,29 @@
 import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QMenu, QWidget
 
 from petrocontour.canvas import AnnotationCanvas
 from petrocontour.core import Grain, Polygon
 from petrocontour.review_view import ReviewViewMixin
 
 
-class _ReviewHost(ReviewViewMixin):
+class _ReviewHost(ReviewViewMixin, QWidget):
     def __init__(self):
-        self.canvas = AnnotationCanvas()
+        super().__init__()
+        self.canvas = AnnotationCanvas(self)
         self.canvas.resize(500, 400)
         image = QImage(1000, 800, QImage.Format.Format_RGB888)
         image.fill(QColor("#202020"))
         self.canvas.set_image(image)
-        self.project = SimpleNamespace(grains=[
+        self.photo = SimpleNamespace(path=Path("岩样.jpg"), width=1000, height=800)
+        self.project = SimpleNamespace(sha256="working-image", grains=[
             Grain("G1", Polygon(((100, 100), (300, 100), (300, 200), (100, 200)))),
         ])
         self.selection = "G1"
@@ -39,7 +43,7 @@ class ReviewViewTest(unittest.TestCase):
         self.canvas = self.host.canvas
 
     def tearDown(self):
-        self.canvas.close()
+        self.host.close()
 
     def test_focus_particle_with_context(self):
         self.host.review_focus_selected()
@@ -62,3 +66,32 @@ class ReviewViewTest(unittest.TestCase):
         self.host.review_focus_selected()
         self.assertEqual(self.canvas.view_position(), before)
         self.assertTrue(self.host.messages)
+
+    def test_coordinate_dialog_uses_original_image_bounds(self):
+        def accept(dialog):
+            x, y = dialog.findChildren(QDoubleSpinBox)
+            self.assertEqual((x.maximum(), y.maximum()), (1000.0, 800.0))
+            x.setValue(818.25)
+            y.setValue(104.375)
+            return QDialog.DialogCode.Accepted
+
+        zoom = self.canvas.view_position().zoom
+        with patch.object(QDialog, "exec", accept):
+            self.host.review_go_to_coordinate()
+        position = self.canvas.view_position()
+        self.assertAlmostEqual(position.center[0], 818.25)
+        self.assertAlmostEqual(position.center[1], 104.375)
+        self.assertEqual(position.zoom, zoom)
+
+    def test_remember_restore_center_and_zoom_for_same_image(self):
+        self.canvas.center_on((120, 390), 2)
+        original = self.canvas.view_position()
+        self.host.review_remember_view()
+        self.canvas.center_on((18, 570), 1)
+        self.host.review_restore_view()
+        self.assertEqual(self.canvas.view_position(), original)
+        self.host.project.sha256 = "different-image"
+        self.canvas.fit_image()
+        fitted = self.canvas.view_position()
+        self.host.review_restore_view()
+        self.assertEqual(self.canvas.view_position(), fitted)
