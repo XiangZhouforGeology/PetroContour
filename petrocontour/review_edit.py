@@ -204,8 +204,15 @@ class ReviewEditMixin:
     def _replace_review_grains(self, lead, removed_ids, polygons, message):
         self._record_revision(message)
         project = self.project
+        partners = [grain for grain in project.grains if grain.id != lead.id and grain.id in removed_ids]
+        notes = [lead.review_note, *(f"{grain.id} · {grain.review_note}" for grain in partners if grain.review_note)]
+        merged = replace(
+            lead, polygon=polygons[0], confirmed=False,
+            review_flagged=lead.review_flagged or any(grain.review_flagged for grain in partners),
+            review_note="\n".join(filter(None, notes)),
+        )
         project.grains = [
-            replace(grain, polygon=polygons[0], confirmed=False) if grain.id == lead.id else grain
+            merged if grain.id == lead.id else grain
             for grain in project.grains if grain.id == lead.id or grain.id not in removed_ids
         ]
         for polygon in polygons[1:]:

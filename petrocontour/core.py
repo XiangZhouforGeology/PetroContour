@@ -79,10 +79,14 @@ class Grain:
     id: str
     polygon: Polygon
     confirmed: bool = True
+    review_flagged: bool = False
+    review_note: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("A grain needs a nonempty identifier.")
+        if type(self.review_flagged) is not bool or not isinstance(self.review_note, str):
+            raise ValueError("Invalid particle review metadata.")
 
 
 @dataclass(frozen=True)

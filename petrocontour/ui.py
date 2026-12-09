@@ -18,6 +18,7 @@ from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_edit import ReviewEditMixin
 from .review_history import ReviewHistoryMixin
+from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
 from .theme import STYLESHEET
@@ -113,7 +114,7 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
+class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -327,6 +328,7 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewQueueMixin, ReviewVi
         actions.addWidget(self.delete_btn)
         self._build_review_edit(actions)
         layout.addLayout(actions)
+        self._build_review_marks(layout)
         return panel
 
     def _create_menu(self):
@@ -768,6 +770,7 @@ class MainWindow(ReviewEditMixin, ReviewHistoryMixin, ReviewQueueMixin, ReviewVi
         self.confirm_btn.setEnabled(bool(measurement and measurement.status == "pending"))
         self.delete_btn.setEnabled(bool(self.selection))
         self.review_button.setEnabled(self._review_grain() is not None)
+        self._sync_review_marks()
         if not measurement:
             self.grain_detail.setText("从图像或表中选择颗粒查看测量值。")
         elif measurement.status == "pending":

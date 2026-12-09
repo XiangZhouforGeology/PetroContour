@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 import pytest
 
 from petrocontour.core import Photo, Polygon
-from petrocontour.project import Project
+from petrocontour.project import Project, load_project, save_project
 from petrocontour.review_geometry import pixel_area
 from petrocontour.ui import MainWindow
 
@@ -111,3 +111,21 @@ def test_grouped_history_rollback_and_redo_restore_original_selection(workbench)
     window.undo()
     window.delete_grain(second.id)
     assert not window.redo_history
+
+
+def test_mark_note_and_merge_roundtrip_in_project(workbench, tmp_path):
+    window, project = workbench
+    first = project.add_grain(rectangle(20, 20, 40, 50))
+    second = project.add_grain(rectangle(40, 20, 60, 50))
+    window._select(second.id)
+    window._toggle_review_flag()
+    window._update_review_mark(project.grains[1], "核对相界", review_note="相界需要进一步核对")
+    window._apply_review_merge(first, project.grains[1])
+    marked, = project.grains
+    assert marked.review_flagged and second.id in marked.review_note
+    path = tmp_path / "review.pcproj"
+    save_project(path, project)
+    assert load_project(path).grains == [marked]
+    window.undo()
+    assert project.grains[1].review_flagged
+    assert project.grains[1].review_note == "相界需要进一步核对"

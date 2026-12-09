@@ -51,6 +51,13 @@ def _polygon_dict(polygon):
     return {"points": polygon.points, "holes": polygon.holes}
 
 
+def _grain_record(grain):
+    return {
+        "id": grain.id, "polygon": _polygon_dict(grain.polygon), "confirmed": grain.confirmed,
+        "review_flagged": grain.review_flagged, "review_note": grain.review_note,
+    }
+
+
 def save_project(path: Path, project: Project) -> None:
     path = path.resolve()
     try:
@@ -72,10 +79,7 @@ def save_project(path: Path, project: Project) -> None:
         "illumination": project.illumination,
         "notes": project.notes,
         "roi": _polygon_dict(project.roi),
-        "grains": [
-            {"id": grain.id, "polygon": _polygon_dict(grain.polygon), "confirmed": grain.confirmed}
-            for grain in project.grains
-        ],
+        "grains": [_grain_record(grain) for grain in project.grains],
         "calibration": (
             {
                 "x_per_pixel": calibration.x_per_pixel,
@@ -146,7 +150,10 @@ def load_project(path: Path) -> Project:
             if polygon is None or type(confirmed) is not bool:
                 raise ProjectError("项目中有无效的颗粒记录。")
             identifiers.add(grain_id)
-            project.grains.append(Grain(grain_id, polygon, confirmed))
+            project.grains.append(Grain(
+                grain_id, polygon, confirmed, review_flagged=item.get("review_flagged", False),
+                review_note=item.get("review_note", ""),
+            ))
         existing_ids = (int(key[1:]) for key in identifiers if key.startswith("G") and key[1:].isdigit())
         project.next_id = max(1, int(record.get("next_id", 1)), max(existing_ids, default=0) + 1)
         data = record.get("calibration")
@@ -191,10 +198,7 @@ def export_analysis(path, project, image, analysis):
                 if calibration else None
             ),
             "roi": _polygon_dict(project.roi),
-            "grains": [
-                {"id": grain.id, "confirmed": grain.confirmed, "polygon": _polygon_dict(grain.polygon)}
-                for grain in project.grains
-            ],
+            "grains": [_grain_record(grain) for grain in project.grains],
         }
         info = folder / "轮廓与分析元数据.json"
         info.write_text(json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
