@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QVBoxLayout, QWidget,
 )
 
 from . import __version__
@@ -17,6 +17,7 @@ from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_edit import ReviewEditMixin
+from .review_queue import ReviewQueueMixin
 from .theme import STYLESHEET
 
 
@@ -110,7 +111,7 @@ class SizeHistogram(QWidget):
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
 
-class MainWindow(ReviewEditMixin, QMainWindow):
+class MainWindow(ReviewEditMixin, ReviewQueueMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PetroContour")
@@ -311,6 +312,7 @@ class MainWindow(ReviewEditMixin, QMainWindow):
         self.grain_table.setAlternatingRowColors(True)
         self.grain_table.itemSelectionChanged.connect(self._table_selection)
         self.grain_table.setMinimumHeight(103)
+        self._build_review_controls(layout, display, STATUSES)
         layout.addWidget(self.grain_table, 1)
         self.grain_detail = label("从图像或表中选择颗粒查看测量值。", "subtle", True)
         self.grain_detail.setMinimumHeight(35)
@@ -755,40 +757,17 @@ class MainWindow(ReviewEditMixin, QMainWindow):
         self._render_table()
 
     def _render_table(self):
-        measurements = self.analysis.measurements if self.analysis else []
-        if self.analysis:
-            unit = self.analysis.summary.unit
-            self.grain_table.setHorizontalHeaderLabels(["编号", "状态", f"面积 {unit}²", f"等效径 {unit}"])
-        with QSignalBlocker(self.grain_table):
-            self.grain_table.setRowCount(len(measurements))
-            self.grain_table.clearSelection()
-            for row, m in enumerate(measurements):
-                values = (m.grain_id, STATUSES.get(m.status, m.status), display(m.area), display(m.equivalent_diameter))
-                for col, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    item.setToolTip(value)
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                    self.grain_table.setItem(row, col, item)
-                if m.grain_id == self.selection:
-                    self.grain_table.selectRow(row)
+        self._render_review_rows()
         self._refresh_details()
 
     def _select(self, grain_id):
         self.selection = grain_id
         self.canvas.set_selected(grain_id)
-        if self.analysis:
-            with QSignalBlocker(self.grain_table):
-                self.grain_table.clearSelection()
-                for row, m in enumerate(self.analysis.measurements):
-                    if m.grain_id == grain_id:
-                        self.grain_table.selectRow(row)
-                        self.grain_table.scrollToItem(self.grain_table.item(row, 0))
-                        break
+        self._select_review_row(grain_id)
         self._refresh_details()
 
     def _table_selection(self):
-        items = self.grain_table.selectedItems()
-        self.selection = self.grain_table.item(items[0].row(), 0).text() if items else None
+        self.selection = self._review_focus_id()
         self.canvas.set_selected(self.selection)
         self._refresh_details()
 
