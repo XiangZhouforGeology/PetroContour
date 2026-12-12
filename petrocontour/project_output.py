@@ -13,7 +13,7 @@ from .core import _mask, _spreadsheet_text, draw_overlay, write_measurements, wr
 from .csd_export import write_csd_outputs
 from .csd_inputs import from_analysis
 from .csd_workflow import _write_grains
-from .project import photo_sha256, save_project
+from .project import ProjectError, load_project, photo_sha256, save_project
 from .review_masks import review_roi_mask
 
 
@@ -36,6 +36,49 @@ def colors_for(grains):
 def default_directory(source):
     source = Path(source).resolve()
     return source.parent / f"{source.name}-PetroContour"
+
+
+def _matching_project(path, photo):
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        saved = load_project(path)
+    except (ProjectError, OSError, RuntimeError, OverflowError, RecursionError):
+        return None
+    if (saved.image_path == photo.image_path and saved.sha256 == photo.sha256
+            and saved.image_size == photo.image_size and saved.orientation == photo.orientation):
+        return saved
+    return None
+
+
+def open_photo_project(photo):
+    """Resume a matching project or create one beside the photo without overwriting anything."""
+    source = photo.image_path
+    primary = source.with_suffix(".pcproj")
+    existing = default_directory(source) / "project.pcproj"
+    for index in range(1000):
+        suffix = "" if index == 1 else f"-{index}"
+        candidate = primary if not index else source.with_name(f"{source.name}{suffix}.pcproj")
+        if candidate.is_symlink() or candidate == source:
+            continue
+        if candidate.exists():
+            saved = _matching_project(candidate, photo)
+            if saved is not None:
+                return saved, candidate, "已继续上次的工程"
+            continue
+        # A pre-0.1.29 result directory may already contain hours of review work.
+        saved = _matching_project(existing, photo)
+        try:
+            save_project(candidate, saved or photo, create_only=True)
+        except FileExistsError:
+            concurrent = _matching_project(candidate, photo)
+            if concurrent is not None:
+                return concurrent, candidate, "已继续上次的工程"
+            continue
+        if saved:
+            return saved, candidate, "已从旧结果恢复工程"
+        return photo, candidate, "已创建工程" if not index else "已保留同名文件，另建工程"
+    raise ProjectError("同名工程过多，请另存工程。")
 
 
 def _csv(path, header, rows):

@@ -483,7 +483,8 @@ class AnnotationCanvas(QWidget):
         font.setWeight(QFont.Weight.Normal)
         painter.setFont(font)
         painter.setPen(QColor("#AAB8C0"))
-        painter.drawText(QRectF(0, mid.y() + 16, self.width(), 24), Qt.AlignmentFlag.AlignCenter, "将显微照片拖入画布")
+        painter.drawText(QRectF(0, mid.y() + 16, self.width(), 24), Qt.AlignmentFlag.AlignCenter,
+                         "拖入照片，在原图旁创建或继续工程")
 
         self._open_button = QRectF(mid.x() - 52, mid.y() + 57, 104, 34)
         painter.setBrush(QColor("#4CBCAB") if self._open_button_pressed else _MINT)

@@ -6,6 +6,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
+$publisher = Get-AuthenticodeSignature -LiteralPath $installerPath
+if ($publisher.Status -notin @("Valid", "NotSigned")) {
+    throw "Setup signature is invalid. Refusing to run installer."
+}
 $uninstallId = "{7D6FAF00-4D59-4B69-8FB9-5BA67E7BFABF}_is1"
 $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uninstallId"
 $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "PetroContour\PetroContour.lnk"
@@ -51,6 +55,15 @@ try {
         }
     }
 
+    if ($publisher.Status -eq "Valid") {
+        foreach ($file in @($program, $uninstaller)) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate -or
+                $signature.SignerCertificate.Thumbprint -ne $publisher.SignerCertificate.Thumbprint) {
+                throw "Publisher or timestamp mismatch on $file"
+            }
+        }
+    }
     $info = Get-ItemProperty -LiteralPath $registry
     $appVersion = (Get-Item -LiteralPath $program).VersionInfo.ProductVersion
     if ($info.DisplayName -ne "PetroContour" -or $info.DisplayVersion -ne $appVersion) {

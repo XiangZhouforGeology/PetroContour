@@ -8,9 +8,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageOps, PngImagePlugin
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QInputDialog
+from PySide6.QtWidgets import QDialog, QDoubleSpinBox, QFileDialog, QSpinBox
 
 from .project import photo_sha256
+from .guides import form_dialog
 
 
 def write_particle_context_png(path, photo, grain, padding: int = 24, *, source_sha256=None):
@@ -114,9 +115,7 @@ class ReviewViewMixin:
         if self.photo is None or position is None:
             self.notice("打开原图后即可定位到像素坐标。")
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("定位到像素坐标")
-        form = QFormLayout(dialog)
+        dialog, form = form_dialog(self, "定位到像素坐标", accept="定位")
         fields = []
         for title, limit, current in (
             ("X (px)", self.photo.width, position.center[0]),
@@ -128,12 +127,6 @@ class ReviewViewMixin:
             coordinate.setValue(current)
             form.addRow(title, coordinate)
             fields.append(coordinate)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("定位")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             x, y = (field.value() for field in fields)
             self.canvas.center_on((x, y))
@@ -163,11 +156,11 @@ class ReviewViewMixin:
             return
         points = grain.polygon.points
         nearest = min(range(len(points)), key=lambda index: math.dist(points[index], position.center))
-        number, accepted = QInputDialog.getInt(
-            self, "定位轮廓顶点", "外轮廓顶点序号，从 1 开始",
-            nearest + 1, 1, len(points), 1,
-        )
-        if accepted:
+        dialog, form = form_dialog(self, "定位轮廓顶点", accept="定位")
+        field = QSpinBox(minimum=1, maximum=len(points), value=nearest+1)
+        form.addRow("外轮廓顶点序号，从 1 开始", field)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            number = field.value()
             x, y = points[number - 1]
             self.canvas.center_on((x, y), 4.0)
             self.notice(f"颗粒 {grain.id} 的第 {number} 个顶点  ·  X {x:g}，Y {y:g} px")

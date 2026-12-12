@@ -4,20 +4,23 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
-    QTableWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+    QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import __version__
 from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .analysis_session import measure
-from .project_output import colors_for
+from .project_output import colors_for, open_photo_project
 from .workbench import WorkbenchMixin
+from .minerals import mineral_picker
+from .guides import form_dialog, guide_button, show_guide
+from .window_frame import WindowBar
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
@@ -128,8 +131,9 @@ class MainWindow(
         self.setWindowTitle("PetroContour")
         self.setWindowIcon(QIcon(str(ASSETS / "petrocontour.ico")))
         self.setStyleSheet(STYLESHEET)
-        self.resize(1480, 920)
-        self.setMinimumSize(1050, 700)
+        available = self.screen().availableGeometry()
+        self.resize(min(1480, available.width()-32), min(920, available.height()-32))
+        self.setMinimumSize(1050, 575)
         self.project = None
         self._last_result = None
         self._measured = None
@@ -148,7 +152,7 @@ class MainWindow(
         self.update_timer = QTimer(self, interval=45, singleShot=True)
         self.update_timer.timeout.connect(self.recalculate)
         self._create_shell()
-        self._create_menu()
+        self._create_actions()
         self._sync_project()
 
     def _create_shell(self):
@@ -158,19 +162,27 @@ class MainWindow(
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        header = frame("header")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(18, 11, 16, 10)
+        self.bar = WindowBar(self, main=True)
+        header_layout = self.bar.actions
         icon = label("")
-        icon.setPixmap(self.windowIcon().pixmap(39, 39))
+        icon.setPixmap(self.windowIcon().pixmap(36, 36))
+        icon.setFixedSize(36, 36)
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         header_layout.addWidget(icon)
         identity = QVBoxLayout()
         identity.setSpacing(0)
-        identity.addWidget(label("PetroContour", "brand"))
-        identity.addWidget(label("岩相分析    /    v" + __version__, "subtle"))
+        brand = label("PetroContour", "brand")
+        self.save_state = label("", "subtle")
+        for widget in (brand, self.save_state):
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            identity.addWidget(widget)
         header_layout.addLayout(identity)
-        header_layout.addSpacing(15)
-        header_layout.addStretch(1)
+        header_layout.addSpacing(12)
+        self.document_title = label("", "document")
+        self.document_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.document_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.document_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        header_layout.addWidget(self.document_title, 1)
         self.open_btn = button("导入原图", self.choose_image)
         self.project_btn = button("打开工程", self.choose_project)
         self.save_btn = button("保存工程", self.save_current, tip="保存可继续编辑的工程文件 · Ctrl+S")
@@ -178,7 +190,12 @@ class MainWindow(
         self.results_btn = button("查看结果", self._view_results, "primary", "按当前分割计算并查看 CSD、三维晶形和测量表")
         for widget in (self.open_btn, self.project_btn, self.save_btn, self.export_btn, self.results_btn):
             header_layout.addWidget(widget)
-        layout.addWidget(header)
+        self.more_button = QToolButton(objectName="moreTools")
+        self.more_button.setText("更多工具")
+        self.more_button.setToolTip("工程另存为、读取标尺、视野定位、记录与导出")
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        header_layout.addWidget(self.more_button)
+        layout.addWidget(self.bar)
 
         content = QVBoxLayout()
         content.setContentsMargins(12, 10, 12, 8)
@@ -187,7 +204,12 @@ class MainWindow(
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._build_left())
         self.splitter.addWidget(self._build_center())
-        self.splitter.addWidget(self._build_right())
+        self.sidebar = QStackedWidget()
+        self.sidebar.setMinimumWidth(352)
+        self.sidebar.setMaximumWidth(405)
+        self.sidebar.addWidget(self._build_welcome())
+        self.sidebar.addWidget(self._build_right())
+        self.splitter.addWidget(self.sidebar)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([235, 920, 357])
         content.addWidget(self.splitter, 1)
@@ -203,25 +225,30 @@ class MainWindow(
         content.addLayout(footer)
         self.set_mode("select")
 
+    def _section(self, title, topic):
+        row = QHBoxLayout()
+        row.addWidget(label(title, "section"), 1)
+        row.addWidget(guide_button(self, topic))
+        return row
+
     def _build_left(self):
         panel = frame("rail")
         layout = QVBoxLayout(panel)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(5)
-        layout.addWidget(label("01   原图与标尺", "section"))
+        layout.addLayout(self._section("01   原图与标尺", "scale"))
         self.image_info = label("未导入图像", "subtle", True)
         layout.addWidget(self.image_info)
         self.specimen = QLineEdit(placeholderText="样品编号")
-        self.target = QLineEdit(placeholderText="目标矿物或颗粒")
-        self.target.setToolTip("记录研究目标。计算类别可在右侧设置，查看结果时勾选。")
+        self.target = mineral_picker()
         self.illumination = QComboBox()
         self.illumination.addItems(["观测方式未注明", "单偏光（PPL）", "正交偏光（XPL）", "反射光", "背散射电子（BSE）", "其他"])
         layout.addWidget(self.specimen)
         layout.addWidget(self.target)
         layout.addWidget(self.illumination)
         self.specimen.editingFinished.connect(self._metadata_edited)
-        self.target.editingFinished.connect(self._metadata_edited)
+        self.target.currentTextChanged.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
@@ -235,7 +262,7 @@ class MainWindow(
         layout.addWidget(self.spacing_btn)
         layout.addWidget(self.tools["roi"])
         layout.addWidget(frame("rule"))
-        layout.addWidget(label("02   分割", "section"))
+        layout.addLayout(self._section("02   分割", "segment"))
         self.auto_btn = button("一键分割并计算", self._automatic, "primary",
                                "自动寻找占比较小的亮区或暗区。未标定时仅计算像素和轴比。")
         self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
@@ -244,14 +271,19 @@ class MainWindow(
         for widget in (self.auto_btn, self.suggest_btn, self.gray_sampling_btn, self.mask_btn):
             layout.addWidget(widget)
         layout.addWidget(frame("rule"))
-        layout.addWidget(label("03   复核与修订", "section"))
+        layout.addLayout(self._section("03   复核与修订", "review"))
         for mode in ("select", "grain", "pan"):
             layout.addWidget(self.tools[mode])
-        self.undo_btn = button("撤销上一步", self.undo, tip="Ctrl+Z")
-        layout.addWidget(self.undo_btn)
+        history = QHBoxLayout()
+        self.undo_btn = button("撤销", self.undo, tip="撤销上一步 · Ctrl+Z")
+        self.redo_btn = button("恢复", self.redo, tip="恢复撤销的步骤 · Ctrl+Y")
+        history.addWidget(self.undo_btn)
+        history.addWidget(self.redo_btn)
+        layout.addLayout(history)
         layout.addStretch(1)
         layout.addWidget(frame("rule"))
-        layout.addWidget(button("在新窗口打开示例", self.open_example, tip="橄榄玄武岩薄片 · 保留当前工程"))
+        layout.addWidget(button("独立文件分析…", self.open_csd, tip="直接分析已有 ImageJ 测量表、标签图和 CSD 文件"))
+        layout.addWidget(button("打开练习工程 ↗", self.open_example, tip="新窗口打开橄榄玄武岩薄片 · 保留当前工程"))
         rail = QScrollArea(objectName="workflowScroll")
         rail.setWidgetResizable(True)
         rail.setFrameShape(QFrame.Shape.NoFrame)
@@ -311,6 +343,41 @@ class MainWindow(
         self.canvas.deletion_requested.connect(self.delete_grain)
         self.canvas.drawing_cancelled.connect(lambda: self.set_mode("select"))
         return panel
+
+    def _build_welcome(self):
+        panel = frame("inspector")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+        layout.addWidget(label("先用薄片练习", "section"))
+        preview = label("")
+        preview.setPixmap(QPixmap(str(ASSETS / "demo-thin-section.jpg")).scaledToWidth(
+            312, Qt.TransformationMode.SmoothTransformation))
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setFixedHeight(148)
+        layout.addWidget(preview)
+        layout.addWidget(label("NJU-094    橄榄玄武岩    ·    正交偏光", "fileTitle"))
+        layout.addWidget(label("内含 4 个示范轮廓。试着点选颗粒、拖动边界，再看粒径和面积如何变化。", "welcome", True))
+        layout.addWidget(button("在新窗口打开练习工程", self.open_example, "primary"))
+        layout.addWidget(frame("rule"))
+        layout.addWidget(label("常见问题", "section"))
+        for question, topic in (
+            ("照片有标尺，怎样换算成实际长度？", "scale"),
+            ("几种灰度混在一起，怎么分别取样？", "gray"),
+            ("已有 ImageJ 测量表，怎么绘制 CSD？", "data"),
+            ("工程和结果分别保存在哪里？", "save"),
+        ):
+            action = guide_button(self, topic, question)
+            action.setObjectName("question")
+            layout.addWidget(action)
+        layout.addStretch(1)
+        layout.addWidget(label("按 F1 查看当前步骤的图解", "subtle"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(panel)
+        return scroll
 
     def _build_right(self):
         inspector = frame("inspector")
@@ -406,52 +473,55 @@ class MainWindow(
         pinned.addWidget(scroll, 1)
         return inspector
 
-    def _create_menu(self):
+    def _create_actions(self):
         def action(menu, title, callback, shortcut=None):
             item = QAction(title, self)
             if shortcut:
                 item.setShortcut(shortcut)
+                self.addAction(item)
             item.triggered.connect(callback)
-            menu.addAction(item)
+            if menu is not None:
+                menu.addAction(item)
             return item
 
-        file = self.menuBar().addMenu("文件")
-        action(file, "导入原图…", self.choose_image, QKeySequence.StandardKey.Open)
-        action(file, "打开工程…", self.choose_project, QKeySequence("Ctrl+Shift+O"))
-        action(file, "保存工程", self.save_current, QKeySequence.StandardKey.Save)
-        action(file, "工程另存为…", lambda: self.save_current(save_as=True), QKeySequence.StandardKey.SaveAs)
-        action(file, "保存当前结果", self._save_current_results, QKeySequence("Ctrl+E"))
-        action(file, "另存已确认颗粒分析包…", self.export_current)
-        file.addSeparator()
-        action(file, "退出", self.close, QKeySequence.StandardKey.Quit)
-        edit = self.menuBar().addMenu("分析")
-        action(edit, "撤销上一步", self.undo, QKeySequence.StandardKey.Undo)
-        self.redo_action = action(edit, "恢复撤销操作", self.redo, QKeySequence.StandardKey.Redo)
+        action(None, "导入原图", self.choose_image, QKeySequence.StandardKey.Open)
+        action(None, "打开工程", self.choose_project, QKeySequence("Ctrl+Shift+O"))
+        action(None, "保存工程", self.save_current, QKeySequence.StandardKey.Save)
+        action(None, "保存结果", self._save_current_results, QKeySequence("Ctrl+E"))
+        action(None, "查看结果", self._view_results, QKeySequence("Ctrl+Shift+D"))
+        action(None, "撤销", self.undo, QKeySequence.StandardKey.Undo)
+        self.redo_action = action(None, "恢复", self.redo, QKeySequence.StandardKey.Redo)
         for key, (title, shortcut, _) in TOOLS.items():
-            action(edit, title, lambda checked=False, mode=key: self.set_mode(mode), QKeySequence(shortcut))
-        edit.addSeparator()
-        action(edit, "已知每像素实际长度…", self.device_calibration)
-        action(edit, "清除比例尺", self.clear_calibration)
-        action(edit, "使用整图作分析区", self.clear_roi)
-        action(edit, "读取分析区和标尺（JSON）…", self._import_roi)
-        action(edit, "一键分割并计算", self._automatic)
-        action(edit, "按明暗或颜色分割…", self._segment_settings)
-        self.gray_sampling_action = action(edit, "点取多组灰度…", self.open_gray_sampling)
-        action(edit, "导入已配准的类别或元素掩膜…", self._import_masks)
-        action(edit, "补找少量亮暗颗粒（缩略图）…", self.suggest)
-        edit.addSeparator()
-        action(edit, "按当前分割查看结果…", self._view_results, QKeySequence("Ctrl+Shift+D"))
-        action(edit, "独立文件分析（测量表、掩膜等）…", self.open_csd)
-        self.review_workspace_menu = self.menuBar().addMenu("复核")
+            action(None, title, lambda checked=False, mode=key: self.set_mode(mode), QKeySequence(shortcut))
+        more = QMenu(self.more_button)
+        self.more_button.setMenu(more)
+        self.save_as_action = action(more, "工程另存为…", lambda: self.save_current(save_as=True),
+                                     QKeySequence("Ctrl+Shift+S"))
+        self.export_action = action(more, "另存已确认颗粒分析包…", self.export_current)
+        more.addSeparator()
+        self.scale_menu = more.addMenu("标尺与区域")
+        action(self.scale_menu, "读取分析区和标尺（JSON）…", self._import_roi)
+        action(self.scale_menu, "清除比例尺", self.clear_calibration)
+        action(self.scale_menu, "使用整图作分析区", self.clear_roi)
+        self.find_action = action(more, "补找少量亮暗颗粒（缩略图）…", self.suggest)
+        self.review_workspace_menu = more.addMenu("定位与图层")
         self.build_review_view_menu(self.review_workspace_menu)
-        self.review_workspace_menu.addSeparator()
-        self._add_review_mark_filters(self.review_workspace_menu)
-        self.history_action = action(self.review_workspace_menu, "编辑记录…", self._open_review_history)
-        self._add_review_exports(self.review_workspace_menu)
+        self.records_menu = more.addMenu("筛选与导出")
+        self._add_review_mark_filters(self.records_menu)
+        self._add_review_exports(self.records_menu)
+        self.history_action = action(more, "编辑记录…", self._open_review_history)
         self._sync_history_controls()
-        help_menu = self.menuBar().addMenu("帮助")
-        action(help_menu, "在新窗口打开示例", self.open_example)
-        action(help_menu, "关于 PetroContour", self.about)
+        more.addSeparator()
+        action(more, "操作示例", self._guide_for_tool, QKeySequence("F1"))
+        action(more, "关于 PetroContour", self.about)
+
+    def _guide_for_tool(self):
+        mode = self.canvas._mode
+        topic = "review" if mode in {"redraw", "grain", "review_cut", "review_hole"} or (
+            mode == "select" and self.selection) else "scale"
+        if mode == "select" and not self.selection and self.project and self.project.calibration:
+            topic = "scope" if self.project.grains else "segment"
+        show_guide(self, topic)
 
     def notice(self, text):
         self.message.setText(text)
@@ -527,8 +597,20 @@ class MainWindow(
             photo = open_image(Path(path).resolve())
             project = Project(photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
                               specimen=photo.path.stem)
-            self._activate(photo, project)
-            self.notice("原图已导入。可先标定比例尺，再圈定有效分析区。")
+            if photo.path == ASSETS / "demo-thin-section.jpg":
+                self._activate(photo, project)
+                self.notice("已打开内置原图。请另存工程以保留修改。")
+                return True
+            try:
+                project, project_file, message = open_photo_project(project)
+            except (OSError, ValueError) as error:
+                self._activate(photo, project, dirty=True)
+                self.notice("原图旁无法创建工程，可继续操作。请点“保存工程”另选目录。")
+                self.message.setToolTip(str(error))
+                return True
+            self._activate(photo, project, project_file)
+            step = "点击颗粒查看测量与类别。" if project.grains else "可先标定比例尺，再圈定有效分析区。"
+            self.notice(f"{message} · {project_file.name}　{step}")
             return True
         except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
             self.fail("无法导入图像", error)
@@ -611,7 +693,7 @@ class MainWindow(
                     self._display = _display_image(photo, open_gray(photo.path))
         self.photo = photo
         self.project = project
-        self.project_path = path
+        self._track_project(path)
         self.selection = None
         self.history.clear()
         self.redo_history.clear()
@@ -623,21 +705,48 @@ class MainWindow(
         self.update_timer.stop()
         self.recalculate()
 
+    @staticmethod
+    def _file_stamp(path):
+        if path is None:
+            return None
+        try:
+            stat = path.stat()
+            return stat.st_ino, stat.st_size, stat.st_mtime_ns
+        except OSError:
+            return None
+
+    def _track_project(self, path):
+        self.project_path = path
+        self._project_stamp = self._file_stamp(path)
+
+    def _write_project(self, path):
+        if path.is_symlink() or path.resolve() == self.photo.path.resolve():
+            raise ValueError("请选择独立的工程文件，不能覆盖原图或符号链接。")
+        if path == self.project_path and self._file_stamp(path) != self._project_stamp:
+            raise ValueError("此工程已在其他位置修改或移动。请用“更多工具”中的“工程另存为”保留当前版本。")
+        save_project(path, self.project)
+        self._track_project(path)
+        self.dirty = False
+        self._title()
+
     def _sync_project(self):
         project = self.project
+        self.sidebar.setCurrentIndex(int(project is not None))
         for widget in (self.specimen, self.target, self.illumination):
             widget.setEnabled(project is not None)
         if project:
             with QSignalBlocker(self.specimen), QSignalBlocker(self.target), QSignalBlocker(self.illumination):
                 self.specimen.setText(project.specimen)
-                self.target.setText(project.target)
+                self.target.setCurrentIndex(self.target.findText(project.target))
+                self.target.setEditText(project.target)
                 self.illumination.setCurrentIndex(max(0, self.illumination.findText(project.illumination)))
             name = "橄榄玄武岩薄片 · XPL" if project.image_path == ASSETS / "demo-thin-section.jpg" else project.image_path.name
             self.image_title.setText(name)
             self.image_title.setToolTip(str(project.image_path))
             self.image_info.setText(f"{self.photo.width} × {self.photo.height} px")
         for widget in [
-            *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.gray_sampling_action,
+            *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.save_as_action, self.export_action,
+            self.find_action, self.scale_menu, self.review_workspace_menu, self.records_menu,
             self.save_btn, self.spacing_btn, self.auto_btn, self.mask_btn, self.layer,
         ]:
             widget.setEnabled(project is not None)
@@ -649,6 +758,16 @@ class MainWindow(
         stem = self.project.specimen or self.project.image_path.name if self.project else ""
         parts = [text for text in (stem, "PetroContour") if text]
         self.setWindowTitle(" · ".join(parts) + (" *" if self.dirty else ""))
+        state = "岩相粒度分析"
+        if self.project:
+            state = "已保存" if self.project_path else "练习工程" if self._is_demo else "未保存"
+            if self.dirty:
+                state = "有未保存修改" if self.project_path else "请另存工程"
+        self.save_state.setText(f"v{__version__}   ·   {state}")
+        self.save_state.setObjectName("attention" if self.dirty else "subtle")
+        self.save_state.style().polish(self.save_state)
+        self.document_title.setText(self.project_path.name if self.project_path else stem)
+        self.save_btn.setToolTip("保存工程 · Ctrl+S" + (f"\n{self.project_path}" if self.project_path else ""))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -658,7 +777,8 @@ class MainWindow(
     def _metadata_edited(self, *_):
         if not self.project:
             return
-        data = (self.specimen.text().strip(), self.target.text().strip(), self.illumination.currentText() if self.illumination.currentIndex() else "")
+        data = (self.specimen.text().strip(), self.target.currentText().strip(),
+                self.illumination.currentText() if self.illumination.currentIndex() else "")
         if data != (self.project.specimen, self.project.target, self.project.illumination):
             self.project.specimen, self.project.target, self.project.illumination = data
             self._last_result = None
@@ -729,7 +849,7 @@ class MainWindow(
                 return
 
     def _accept_calibration(self, points):
-        dialog, form = self._form("比例尺标定")
+        dialog, form = self._form("比例尺标定", "scale")
         distance = self._positive(200)
         unit = self._unit_box()
         form.addRow("标尺实际长度", distance)
@@ -752,7 +872,7 @@ class MainWindow(
     def device_calibration(self):
         if not self.project:
             return
-        dialog, form = self._form("输入每个像素代表的实际长度")
+        dialog, form = self._form("输入每个像素代表的实际长度", "scale")
         current = self.project.calibration
         x_scale = self._positive(current.x_per_pixel if current else 1)
         y_scale = self._positive(current.y_per_pixel if current else 1)
@@ -813,20 +933,8 @@ class MainWindow(
         self._refresh_annotations()
         self.notice("已读取分析区和标尺。" if calibration else "已读取分析区，保留当前标尺。")
 
-    def _form(self, title):
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
-        dialog.setMinimumWidth(325)
-        layout = QVBoxLayout(dialog)
-        form = QFormLayout()
-        layout.addLayout(form)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        return dialog, form
+    def _form(self, title, topic="review"):
+        return form_dialog(self, title, topic)
 
     @staticmethod
     def _positive(value):
@@ -843,7 +951,7 @@ class MainWindow(
     def suggest(self):
         if not self.project:
             return
-        dialog, form = self._form("在缩略图中补找颗粒")
+        dialog, form = self._form("在缩略图中补找颗粒", "segment")
         form.addRow("最多补找 30 颗，仅用于查漏。全分辨率请用“分割”。")
         threshold = QSpinBox(minimum=0, maximum=255, value=128)
         polarity = QComboBox()
@@ -1002,7 +1110,10 @@ class MainWindow(
         self._metadata_edited()
         path = self.project_path
         if path is None or save_as:
-            suggested = self.photo.path.with_suffix(".pcproj") if not self._is_demo else Path("橄榄玄武岩示例.pcproj")
+            if save_as and path is not None:
+                suggested = path.with_name(path.stem + "-副本.pcproj")
+            else:
+                suggested = self.photo.path.with_suffix(".pcproj") if not self._is_demo else Path("橄榄玄武岩示例.pcproj")
             name, _ = QFileDialog.getSaveFileName(self, "保存 PetroContour 工程", str(suggested), "PetroContour 工程 (*.pcproj)")
             if not name:
                 return False
@@ -1010,14 +1121,11 @@ class MainWindow(
             if path is None:
                 return False
         try:
-            save_project(path, self.project)
+            self._write_project(path)
         except (OSError, ValueError) as error:
             self.fail("无法保存项目", error)
             return False
-        self.project_path = path
-        self.dirty = False
-        self._title()
-        self.notice(f"项目已保存 · {path.name}")
+        self.notice(f"工程已保存 · {path.name}")
         return True
 
     def export_current(self):
@@ -1065,6 +1173,8 @@ class MainWindow(
 
     def closeEvent(self, event):
         if self._allow_replace():
+            if getattr(self, "_guide", None):
+                self._guide.close()
             event.accept()
         else:
             event.ignore()

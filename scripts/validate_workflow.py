@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 import json
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from PIL import Image, ImageOps
@@ -16,7 +17,8 @@ from PIL import Image, ImageOps
 from petrocontour import __version__
 from petrocontour.analysis_session import compute_results
 from petrocontour.core import Calibration
-from petrocontour.project import Project, ResultOptions
+from petrocontour.project import Project, ResultOptions, save_project
+from petrocontour.project_output import open_photo_project
 from petrocontour.segmentation import apply_segmentation, segment_photo
 
 
@@ -29,8 +31,10 @@ def check(task):
         if hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise ValueError("Photo SHA-256 mismatch")
         with Image.open(BytesIO(data)) as original:
+            dimensions, orientation = original.size, original.getexif().get(274, 1)
             image = ImageOps.exif_transpose(original).convert("RGB")
-        project = Project(Path(row["file_in_zip"]), calibration=Calibration(1, 1, "µm"))
+        project = Project(Path(row["file_in_zip"]), row["sha256"], image.size, dimensions, orientation,
+                          calibration=Calibration(1, 1, "µm"))
         updated = apply_segmentation(project, *segment_photo(image, None))
         result = compute_results(updated, image.size)
         count = result.analysis.summary.complete_count
@@ -44,7 +48,19 @@ def check(task):
         reviewed = {g.id: g for g in accepted}
         updated.grains = [reviewed.get(g.id, g) for g in updated.grains]
         updated.options = ResultOptions(confirmed_only=True)
-        revised = compute_results(updated, image.size)
+        with TemporaryDirectory(prefix="petrocontour-") as scratch:
+            raw = Path(scratch) / "薄片.jpg"
+            raw.write_bytes(data)
+            initial = replace(project, image_path=raw)
+            _, sidecar, _ = open_photo_project(initial)
+            if not sidecar.is_file() or sidecar.parent != raw.parent.resolve():
+                raise AssertionError("The project was not created next to the image")
+            updated = replace(updated, image_path=raw)
+            save_project(sidecar, updated)
+            restored, path, _ = open_photo_project(initial)
+            if path != sidecar or restored != updated:
+                raise AssertionError("Reopening the photo lost review data")
+            revised = compute_results(restored, image.size)
         if len(revised.grains) != len(accepted) or sum(r["observed_count"] for r in revised.rows) != len(accepted):
             raise AssertionError("Review did not update the population")
         case["status"] = "pass"
@@ -74,7 +90,8 @@ def main():
     failures = sum(c["status"] != "pass" for c in cases)
     report = {"version": __version__, "photos": len(rows), "slides": len(set(c["slide"] for c in cases)),
               "passed": len(rows) - failures, "failed": failures,
-              "scope": "Full-frame Otsu, CSD counts, aspect frequencies and confirmed-only recomputation. "
+              "scope": "Full-frame Otsu, CSD counts, aspect frequencies, sibling project creation, "
+                       "reopening the original photograph and confirmed-only recomputation. "
                        "Synthetic 1 um/px scale. No expert segmentation or mineral identification accuracy claim.",
               "cases": cases}
     options.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -4,7 +4,7 @@ from collections import Counter
 import math
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
 
 from .canvas import AnnotationCanvas
 from .csd_export import COLUMNS
+from .guides import guide_button, show_guide
+from .window_frame import WindowBar
 from .project import ResultOptions
 from .project_output import colors_for
 
@@ -253,17 +255,21 @@ class ResultDialog(QDialog):
         self.resize(min(1440, max(1000, owner.width() - 20)), min(900, max(640, owner.height() - 40)))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
-        top = QHBoxLayout()
+        self.bar = WindowBar(self)
+        top = self.bar.actions
         back = QPushButton("‹  返回分割复核")
         back.clicked.connect(self.reject)
         top.addWidget(back)
-        title = caption(result.project.specimen or result.project.image_path.name, "section")
-        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        top.addWidget(title, 1)
+        name = result.project.specimen or result.project.image_path.name
+        self.bar.title(name + (f"  ·  目标 {result.project.target}" if result.project.target else ""))
+        top.addWidget(guide_button(self, "scope", "分类示例"))
+        top.addWidget(guide_button(self, "shape", "轴比示例"))
+        QShortcut("F1", self, activated=lambda: show_guide(
+            self, "shape" if self.tabs and self.tabs.currentIndex() in (2, 3, 4) else "scope"))
         self.save = QPushButton("保存本次结果", objectName="primary")
         self.save.clicked.connect(self._save)
         top.addWidget(self.save)
-        layout.addLayout(top)
+        layout.addWidget(self.bar)
         body = QHBoxLayout()
         layout.addLayout(body, 1)
         rail = QFrame(objectName="rail")

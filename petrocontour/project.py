@@ -93,7 +93,9 @@ def _grain_record(grain):
     }
 
 
-def save_project(path: Path, project: Project, *, destination_dir=None) -> None:
+def save_project(path: Path, project: Project, *, destination_dir=None, create_only=False) -> None:
+    if create_only and (path.is_symlink() or path.exists()):
+        raise FileExistsError(path)
     path = path.resolve()
     # Staged output is moved to its final directory after writing. Normalize both
     # sides before relpath so an alias does not turn a sibling into a machine-specific path.
@@ -140,7 +142,13 @@ def save_project(path: Path, project: Project, *, destination_dir=None) -> None:
             file.write("\n")
             file.flush()
             os.fsync(file.fileno())
-        temporary.replace(path)
+        if not create_only:
+            temporary.replace(path)
+        elif os.name == "nt":
+            # Windows rename is atomic and refuses to replace a file another window created.
+            temporary.rename(path)
+        else:
+            os.link(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

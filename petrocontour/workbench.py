@@ -5,12 +5,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QSignalBlocker
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox,
     QProgressBar, QSpinBox, QVBoxLayout,
 )
 
 from .analysis_session import compute_results, scoped_grains
 from .core import Polygon
+from .minerals import mineral_picker
 from .csd_segmentation import SegmentationConfig, SegmentationLimitError
 from .project_output import default_directory, save_results
 from .result_view import ResultDialog
@@ -40,7 +41,7 @@ class _Busy(QDialog):
 
 def run_task(parent, message, work):
     dialog = _Busy(parent)
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt.WindowType.WindowCloseButtonHint)
+    dialog.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
     dialog.setWindowTitle("PetroContour")
     dialog.setMinimumWidth(365)
     layout = QVBoxLayout(dialog)
@@ -94,13 +95,15 @@ class WorkbenchMixin:
         if not self.project or not self.selection:
             return
         selected = set(self._selected_review_ids()) or {self.selection}
-        names = list(dict.fromkeys(g.category for g in self.project.grains))
-        name, ok = QInputDialog.getItem(
-            self, "颗粒分类", f"为所选 {len(selected)} 颗指定或输入类别", names,
-            names.index(self._review_grain().category), True,
-        )
-        if ok and name.strip():
-            self._set_categories(selected, name.strip())
+        dialog, form = self._form("设置颗粒类别", "scope")
+        choice = mineral_picker([self.project.target, *(g.category for g in self.project.grains)])
+        choice.setAccessibleName("所选颗粒类别")
+        choice.setToolTip("选已有类别、常见矿物或输入新类别。变更只作用于所选颗粒。")
+        choice.setCurrentIndex(choice.findText(self._review_grain().category))
+        choice.lineEdit().setPlaceholderText("选择矿物或输入类别")
+        form.addRow(f"为所选 {len(selected)} 颗设置类别", choice)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._set_categories(selected, choice.currentText().strip())
 
     def _set_categories(self, selected, name):
         if len(name) > 80 or not name.strip():
@@ -116,7 +119,7 @@ class WorkbenchMixin:
     def _segment_settings(self):
         if not self.project:
             return
-        dialog, form = self._form("按亮度或颜色分割")
+        dialog, form = self._form("按亮度或颜色分割", "segment")
         previous = self.project.segmentation
         method = QComboBox()
         for text, key in [("亮颗粒 · 灰度 ≥ 阈值", "bright"), ("暗颗粒 · 灰度 ≤ 阈值", "dark"),
@@ -170,7 +173,7 @@ class WorkbenchMixin:
         )
         if not paths:
             return
-        dialog, form = self._form("导入分割掩膜")
+        dialog, form = self._form("导入分割掩膜", "data")
         form.addRow(f"{len(paths)} 个文件 · 必须已配准且与原图同尺寸。")
         form.addRow("零值为背景。默认每个文件的非零像素为一类。")
         by_value = QCheckBox("按不同非零整数值区分类别")
@@ -288,6 +291,13 @@ class WorkbenchMixin:
             self.notice("工程已变化，请重新计算后保存。")
             return None
         folder = default_directory(self.photo.path)
+        if self.project_path and self.project_path.parent == self.photo.path.parent and not self._is_demo:
+            try:
+                if self.dirty or self._file_stamp(self.project_path) != self._project_stamp:
+                    self._write_project(self.project_path)
+            except (OSError, ValueError) as error:
+                self.fail("工程未保存，未更新结果", error)
+                return None
         if self._is_demo:
             chosen = QFileDialog.getExistingDirectory(parent, "选择演示结果的保存位置")
             if not chosen:
@@ -302,7 +312,7 @@ class WorkbenchMixin:
                 written = run_task(parent, "正在保存结果…", lambda: save_results(result, image, target))
         if written:
             if self.project_path is None or self.project_path.resolve() == (written / "project.pcproj").resolve():
-                self.project_path = written / "project.pcproj"
+                self._track_project(written / "project.pcproj")
                 self.dirty = False
                 self._title()
             self.notice(f"结果已保存 · {written}")

@@ -125,6 +125,7 @@ def compute_results(project, size):
     metadata.update(
         petrocontour_version=__version__,
         input={"kind": "project", "name": project.image_path.name, "sha256": project.sha256,
+               "specimen": project.specimen, "target": project.target, "illumination": project.illumination,
                "photo_dimensions_px": list(size), "segmentation": project.segmentation,
                "calibration": asdict(project.calibration) if project.calibration else None},
         options=asdict(options), categories=dict(Counter(g.category for g in grains)),

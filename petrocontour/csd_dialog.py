@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QLocale, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QDoubleValidator
+from .guides import dialog_bar
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
@@ -142,7 +143,8 @@ class CsdDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 16)
         layout.setSpacing(12)
-        layout.addWidget(_heading("独立文件分析  ·  CSD"))
+        self.bar = dialog_bar(self, "独立文件分析  ·  CSD", "data")
+        layout.addWidget(self.bar)
 
         self.settings = QWidget()
         layout.addWidget(self.settings)
@@ -462,7 +464,9 @@ class CsdDialog(QDialog):
         dialog.setWindowTitle("晶体粒度分布  ·  " + meta["name"])
         dialog.resize(980, 650)
         tabs = QTabWidget()
-        QVBoxLayout(dialog).addWidget(tabs)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(dialog_bar(dialog, dialog.windowTitle(), "scope"))
+        layout.addWidget(tabs)
         add_csd(tabs, rows, meta)
         with self.result_paths["observed_grains"].open(encoding="utf-8-sig", newline="") as stream:
             records = csv.reader(stream)

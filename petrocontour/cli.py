@@ -114,6 +114,22 @@ def main(argv=None):
             if compute_results(saved, photo.image.size).rows != analysis.rows:
                 return 11
             window.dirty = False
+            from .guides import GuideDialog
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QMenuBar
+
+            if not window.windowFlags() & Qt.WindowType.FramelessWindowHint or window.findChildren(QMenuBar):
+                return 12
+            if not window._open_photo(fixture) or window.project_path != fixture.resolve().with_suffix(".pcproj"):
+                return 13
+            window.target.setCurrentText("单斜辉石")
+            if not window.save_current() or not window._open_photo(fixture) or window.project.target != "单斜辉石":
+                return 14
+            guide = GuideDialog(window, "review")
+            guide.switches.button(0).click()
+            if guide.diagram.topic != "review" or guide.diagram.after or guide.grab().isNull():
+                return 15
+            guide.close()
         window.close()
         return 0
     if args.screenshot:

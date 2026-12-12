@@ -135,7 +135,8 @@ def test_sampled_classes_restore_after_save_and_change_scope_inside_viewer(windo
     panel.save.click()
     folder = default_directory(w.photo.path)
     assert load_project(folder / "project.pcproj") == w.project
-    assert w.project_path == folder / "project.pcproj"
+    assert w.project_path == w.photo.path.with_suffix(".pcproj")
+    assert load_project(w.project_path) == w.project and not w.dirty
     panel.tabs.setCurrentIndex(6)
     QApplication.processEvents()
     click(panel.preview, (90, 50))

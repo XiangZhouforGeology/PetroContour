@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image, ImageOps
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QInputDialog, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QMenu, QSpinBox, QWidget
 
 from petrocontour.canvas import AnnotationCanvas
 from petrocontour.core import Grain, Polygon, open_image
@@ -147,7 +147,13 @@ class ReviewViewTest(unittest.TestCase):
         self.assertEqual(self.canvas._calibration, calibration)
 
     def test_center_on_exact_selected_vertex(self):
-        with patch.object(QInputDialog, "getInt", return_value=(2, True)):
+        def accept(dialog):
+            field = dialog.findChild(QSpinBox)
+            self.assertEqual((field.minimum(), field.maximum()), (1, 4))
+            field.setValue(2)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(QDialog, "exec", accept):
             self.host.review_focus_vertex()
         self.assertEqual(self.canvas.view_position().center, (300, 100))
         self.assertEqual(self.canvas.view_position().zoom, 4.0)

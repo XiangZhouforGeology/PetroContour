@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from .canvas import AnnotationCanvas, _path
 from .gray_sampling import open_gray, read_gray, recognize_grays
+from .guides import dialog_bar
 
 _MAX_SAMPLES = 64
 _OVERLAY_TILE = 512
@@ -242,7 +243,8 @@ class GraySamplingDialog(QDialog):
         layout.setContentsMargins(15, 12, 15, 12)
         layout.setSpacing(9)
         summary = f"{self.photo.path.name}  ·  {self.photo.width} × {self.photo.height} px  ·  {self.pixels.dtype}"
-        layout.addWidget(_label("灰度取样识别", "section"))
+        self.bar = dialog_bar(self, "灰度取样识别", "gray")
+        layout.addWidget(self.bar)
         layout.addWidget(_label(summary))
 
         split = QSplitter()

@@ -52,6 +52,7 @@ class ReviewHistoryMixin:
     def _sync_history_controls(self):
         self.undo_btn.setEnabled(bool(self.history))
         self.redo_action.setEnabled(bool(self.redo_history))
+        self.redo_btn.setEnabled(bool(self.redo_history))
         self.history_action.setEnabled(bool(self.history))
 
     def _move_history(self, source, target, count, verb):

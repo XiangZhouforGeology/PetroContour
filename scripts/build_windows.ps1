@@ -3,10 +3,51 @@ param(
     [string]$Python = "python",
     [string]$Iscc = $env:ISCC_PATH,
     [string]$OutputDirectory = "dist",
-    [string]$ChineseMessages
+    [string]$ChineseMessages,
+    [string]$SigningThumbprint,
+    [string]$SignTool,
+    [string]$TimestampUrl = "http://timestamp.digicert.com",
+    [switch]$RequireSignature
 )
 
 $ErrorActionPreference = "Stop"
+
+function Assert-PetroContourSignature {
+    param([string]$File, [string]$ExpectedThumbprint)
+    $signature = Get-AuthenticodeSignature -LiteralPath $File
+    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $ExpectedThumbprint -or
+        -not $signature.TimeStamperCertificate) {
+        throw "Missing or invalid timestamped publisher signature on $File"
+    }
+}
+
+if ($RequireSignature -and -not $SigningThumbprint) {
+    throw "A signed build requires -SigningThumbprint from CurrentUser\My."
+}
+if ($SigningThumbprint) {
+    $SigningThumbprint = $SigningThumbprint -replace '\s',''
+    if ($SigningThumbprint -notmatch '^[a-fA-F0-9]{40}$' -or
+        $TimestampUrl -notmatch '^https?://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9_./-]*)?$') {
+        throw "Supply a valid certificate thumbprint and an RFC 3161 timestamp URL."
+    }
+    $cert = Get-ChildItem -LiteralPath Cert:\CurrentUser\My -CodeSigningCert |
+        Where-Object { $_.Thumbprint -eq $SigningThumbprint -and $_.HasPrivateKey }
+    if (-not $cert -or $cert.NotBefore -gt (Get-Date) -or $cert.NotAfter -le (Get-Date) -or
+        $cert.Subject -eq $cert.Issuer -or -not $cert.Verify()) {
+        throw "A valid, trusted code signing certificate with its private key is required."
+    }
+    if (-not $SignTool) {
+        $kit = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Windows Kits\10\bin"
+        $SignTool = Get-ChildItem -Path "$kit\*\x64\signtool.exe" -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $SignTool) { throw "Install Windows SDK SignTool or supply -SignTool." }
+    $SignTool = (Resolve-Path -LiteralPath $SignTool).Path
+    $signArgs = @("sign", "/s", "My", "/sha1", $SigningThumbprint, "/fd", "SHA256", "/tr", $TimestampUrl, "/td", "SHA256")
+} else {
+    Write-Warning "Unsigned build. Windows may show a SmartScreen warning. No publisher identity will be asserted."
+}
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 Push-Location -LiteralPath $root
 try {
@@ -124,6 +165,15 @@ VSVersionInfo(
     $compilerArgs = @(
         "/Q", "/DAppVersion=$version", "/DPayloadDir=$payload", "/DInstallerDir=$release"
     )
+    if ($SigningThumbprint) {
+        $program = Join-Path $payload "PetroContour.exe"
+        & $SignTool @signArgs $program
+        if ($LASTEXITCODE -ne 0) { throw "Application signing failed with exit code $LASTEXITCODE." }
+        Assert-PetroContourSignature $program $SigningThumbprint
+        # Let Inno sign both the uninstaller and the finished setup before hashing.
+        $compilerArgs += "/DPetroContourSigned=1"
+        $compilerArgs += ('/SPetroPublisher=$q{0}$q {1} $f' -f $SignTool.Replace('$','$$'), ($signArgs -join ' '))
+    }
     if (Test-Path -LiteralPath $icon -PathType Leaf) {
         $compilerArgs += "/DAppIcon=$icon"
     }
@@ -144,6 +194,7 @@ VSVersionInfo(
 
     $setupName = "PetroContour-$version-windows-x64-setup.exe"
     $setup = Join-Path $release $setupName
+    if ($SigningThumbprint) { Assert-PetroContourSignature $setup $SigningThumbprint }
     $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $setupName" | Set-Content -LiteralPath "$setup.sha256" -Encoding ASCII
     Write-Host "Installer $setup"

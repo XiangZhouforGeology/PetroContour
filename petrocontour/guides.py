@@ -1,0 +1,317 @@
+"""Local, interactive worked examples. No lesson reads or modifies the open sample."""
+
+from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QButtonGroup, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QPushButton,
+    QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from .window_frame import WindowBar
+
+
+# Each example pairs an editable-workflow question with two views of the same schematic.
+LESSONS = {
+    "scale": (
+        "标尺与分析区", "照片上有一段 100 µm 的标尺，怎么用？", ("原图", "标定后"),
+        ("在目标矿物中选“斜长石”或自填名称，记录想研究的对象。矿物名称不会改变分割条件。",
+         "选“点两端标定比例尺”，分别点击刻线两端，输入 100，单位选 µm。若已知每像素长度，可直接输入。",
+         "用“圈定分析区”沿有效样品边缘点选，双击或按 Enter 收尾。把标尺和底部文字留在区外。"),
+        "示例中刻线长 200 px，每像素为 0.5 µm。未标定时仍能测量像素尺寸。计算晶体粒度分布（CSD）需要先标定。"),
+    "segment": (
+        "分割明暗颗粒", "亮颗粒与暗基质对比清楚，怎样开始？", ("原图", "轮廓"),
+        ("先试“一键分割并计算”。它默认提取有效区内占像素较少的一侧。若选中了基质，改用“按明暗或颜色分割”。",
+         "例如背景灰度约 60，亮颗粒约 185，可先选亮颗粒，阈值设 140。小于最小面积的连通区会被过滤。",
+         "对照原图和分割图。边界不对再调阈值，漏掉少量颗粒可补画。重新分割会替换已有轮廓。"),
+        "示意图中有三个亮颗粒。阈值以 0 到 255 的显示灰度为准。高位深原始数值请用“点取多组灰度”。"),
+    "gray": (
+        "多组灰度取样", "同一张电镜图上有几组代表性灰度怎么办？", ("取样点", "分色预览"),
+        ("圈好有效区，点“点取多组灰度”。在不同颗粒内部选代表点，尽量避开裂隙、阴影和边界。",
+         "本例点到 62、82、134，容差为 ±6。灰度 82 会选中 76 至 88。可在表中双击修改样点值。",
+         "检查分色预览，设最小面积后点“生成可复核颗粒”。需要单独查看某类时，在结果里勾选该类重算。"),
+        "容差重叠时选最近的样点。相同灰度可能对应不同矿物，确认后才用“设置类别”命名。"),
+    "review": (
+        "修订颗粒", "两个颗粒被连成一块，如何分开？", ("粘连", "沿线细分"),
+        ("在叠加复核图点中目标，检查右侧编号和边界，点“聚焦”放大。选择“细分”，在颗粒两侧各点一次。",
+         "边界不准可拖动顶点或重新圈定。过度分割时选要保留编号的主颗粒，再点“合并附近颗粒”。",
+         "核对两个子颗粒，分别确认。点“重算并查看结果”，直接使用新轮廓。需要回退时按 Ctrl+Z。"),
+        "普通细分保留前景像素。带间隔细分会移除一条像素带。跨类别合并沿用主颗粒的类别。"),
+    "scope": (
+        "分类与 CSD", "只计算一种矿物，分母会变吗？", ("全部类别", "只选斜长石"),
+        ("复核后选中相应颗粒，点“设置类别”指定斜长石。先检查原图，再决定是否确认颗粒。",
+         "在结果窗口只勾选斜长石，点“按当前选择重算”。多选时会合并统计，默认试算可包含待复核颗粒。",
+         "从“分割预览”点颗粒或双击“逐粒测量”的一行，可回原图修订。定稿前可勾选“仅使用已确认颗粒”。"),
+        "面积占比的分母始终是整个有效分析区。触边部分只计区内面积。CSD 使用入档的完整截面。"),
+    "shape": (
+        "三维轴比", "怎样阅读短轴、中轴、长轴的比例？", ("二维截面", "三轴比假设"),
+        ("二维测量给出每个截面的宽长比。点“三维轴比”，比较样品和模型的频率曲线，查看候选值。",
+         "示例 S∶I∶L 为 1∶2∶4，则短轴/中轴和中轴/长轴都是 0.5。双击候选并重算即可试用该参数。",
+         "“轴比分布”对完整截面重复抽样 256 次。分粒级晶形可用来比较不同大小的截面是否适合同一模型。"),
+        "抽样频率描述模型选择的稳定性。它不能用来判定单颗晶体的真实三维比例或矿物含量。"),
+    "data": (
+        "导入已有数据", "已经有标签图或 ImageJ 测量表怎么办？", ("类别掩膜", "测量表"),
+        ("想在原图上继续修订时，先打开原图，再选“导入类别或元素掩膜”。图像需已配准，宽高相同，零为背景。",
+         "同一图内用 1 和 2 表示两类时，勾选“按不同非零整数值区分类别”。每类按连通区形成颗粒。",
+         "已有逐粒表或每颗编号唯一的标签图，可选“独立文件分析”，核对长短轴、单位、标尺和有效面积。"),
+        "类别编号和颗粒编号含义不同。同一矿物可有很多颗，测量表每行应对应一个完整截面。"),
+    "save": (
+        "保存和接续", "下次怎样接着做，怎样交给同事？", ("保存工程", "保存结果"),
+        ("首次导入 A.tif，会在原图旁建立 A.pcproj。按 Ctrl+S 保存修改，再打开原图即可继续上次保存的工程。",
+         "按 Ctrl+E 更新 A.tif-PetroContour 中的图表与工程快照。改了轮廓或计算范围后，需要重新保存结果。",
+         "移动或交接时请把原图、同目录工程和结果目录一起复制。若只能读取原图目录，点“保存工程”另选位置。"),
+        "按 Ctrl+Shift+S 可将当前工程另存为新版本。再次编辑这个独立版本时，用“打开工程”选择它。"),
+}
+
+
+class ExampleDiagram(QWidget):
+    """Two-state schematic illustrating the effect of one operation."""
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(130)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.topic, self.after = "scale", False
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0e1b19"))
+        factor = min(self.width()/510, self.height()/145)
+        p.translate((self.width()-510*factor)/2, (self.height()-145*factor)/2)
+        p.scale(factor, factor)
+        font = p.font()
+        font.setPixelSize(14)
+        p.setFont(font)
+        mint, amber, blue, white = "#8ee3c4", "#f6b979", "#a8bafa", "#f3faf7"
+
+        def text(x, y, content, color=white):
+            p.setPen(QColor(color))
+            p.drawText(QPointF(x, y), content)
+
+        def line(x1, y1, x2, y2, color=mint):
+            p.setPen(QPen(QColor(color), 2))
+            p.drawLine(x1, y1, x2, y2)
+
+        def grain(x, y, w, h, color, border=None):
+            p.setPen(QPen(QColor(border), 2) if border else Qt.PenStyle.NoPen)
+            p.setBrush(QColor(color))
+            p.drawEllipse(QRectF(x-w, y-h, 2*w, 2*h))
+
+        key, after = self.topic, self.after
+        if key == "save":
+            text(30, 32, "A.tif     原始照片")
+            text(30, 65, "A.pcproj     可编辑工程", mint)
+            text(30, 101, "A.tif-PetroContour" if after else "Ctrl + S    更新工程", amber)
+            if after:
+                line(195, 97, 246, 97)
+                text(265, 46, "project.pcproj   工程快照")
+                text(265, 76, "segmentation.png   分割图")
+                text(265, 106, "csd_table.csv   分箱表")
+        elif key == "data" and after:
+            for i, row in enumerate([("颗粒编号", "长轴 (mm)", "短轴 (mm)"),
+                                     ("G0001", "0.25", "0.14"), ("G0002", "0.31", "0.16")]):
+                for j, cell in enumerate(row):
+                    text(45 + j*153, 36 + i*40, cell, mint if not i else white)
+            line(32, 51, 472, 51)
+        elif key == "shape":
+            grain(146, 73, 100, 49, "#255147", mint)
+            line(46, 73, 246, 73, white)
+            line(146, 24, 146, 122, amber)
+            if after:
+                line(112, 92, 180, 54, blue)
+                text(278, 53, "S  ∶  I  ∶  L    =    1  ∶  2  ∶  4", mint)
+                text(278, 90, "S/I  =  0.5      I/L  =  0.5")
+            else:
+                text(280, 57, "长轴  200 px    短轴  100 px")
+                text(280, 90, "截面宽长比    0.50", mint)
+        elif key == "review":
+            grain(195, 72, 78, 47, "#346757")
+            grain(313, 72, 70, 53, "#91643d" if after else "#346757")
+            if after:
+                p.save()
+                p.setClipRect(0, 0, 255, 145)
+                grain(195, 72, 78, 47, "#346757")
+                p.restore()
+            line(255, 11, 255, 134, white if after else amber)
+            for y in (11, 134):
+                grain(255, y, 4, 4, amber)
+            text(159, 78, "G0001")
+            text(292, 78, "G0002" if after else "G0001")
+        else:
+            colors = (mint, amber, blue)
+            p.fillRect(16, 10, 478, 89, QColor("#303c39" if key != "segment" else "#3c3c3c"))
+            for i, (x, y, w, h) in enumerate(((106, 53, 50, 27), (242, 55, 66, 34), (390, 50, 59, 26))):
+                level = (62, 82, 134)[i]
+                shade = QColor(level, level, level) if key == "gray" else "#b9b9b9"
+                border = None
+                if key == "scope":
+                    shade = mint if i != 1 else ("#303c39" if after else amber)
+                if key == "data" or (key == "gray" and after):
+                    shade = colors[i] if key == "gray" else colors[i % 2]
+                if key == "segment" and after:
+                    border = mint
+                grain(x, y, w, h, shade, border)
+                if key == "gray" or key == "data":
+                    text(x-10, y+5, str(level if key == "gray" else i%2+1),
+                         "#152421" if after or key == "data" else white)
+            if key == "scale":
+                if after:
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(mint), 2, Qt.PenStyle.DashLine))
+                    p.drawRect(23, 16, 464, 77)
+                line(32, 120, 232, 120, white)
+                for x in (32, 232):
+                    line(x, 113, x, 127, amber if after else white)
+                text(253, 125, "100 µm    /    200 px  =  0.5 µm/px" if after else "100 µm", mint)
+            else:
+                text(24, 126, {"segment": "亮颗粒    ≥ 140      ·      三个连通区域",
+                               "scope": "斜长石  2 颗" + ("" if after else "      ·      橄榄石  1 颗"),
+                               "gray": "灰度取样     62  /  82  /  134      ·      容差 ±6",
+                               "data": "0  背景      1  类别一      2  类别二"}[key], mint)
+        p.end()
+
+
+class GuideDialog(QDialog):
+    def __init__(self, parent, topic="scale"):
+        super().__init__(parent)
+        self.setWindowTitle("操作示例 · PetroContour")
+        self.resize(810, 554)
+        self.setMinimumSize(730, 516)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 16)
+        root.setSpacing(12)
+        self.bar = WindowBar(self)
+        self.bar.title("操作示例   /   PetroContour")
+        root.addWidget(self.bar)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        root.addLayout(body, 1)
+        rail = QVBoxLayout()
+        self.list = QListWidget(objectName="lessons")
+        self.list.setFixedWidth(169)
+        self.list.setAccessibleName("操作示例主题")
+        for i, lesson in enumerate(LESSONS.values(), 1):
+            self.list.addItem(f"{i:02}    {lesson[0]}")
+        rail.addWidget(self.list)
+        if hasattr(parent, "open_example"):
+            practice = QPushButton("打开练习工程 ↗")
+            practice.setAutoDefault(False)
+            practice.clicked.connect(self._practice)
+            rail.addWidget(practice)
+        body.addLayout(rail)
+        view = QVBoxLayout()
+        view.setSpacing(10)
+        body.addLayout(view, 1)
+        self.question = QLabel(objectName="section")
+        self.question.setWordWrap(True)
+        view.addWidget(self.question)
+        self.diagram = ExampleDiagram()
+        view.addWidget(self.diagram, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("示意图  ·  点击切换", objectName="subtle"), 1)
+        view.addLayout(row)
+        self.switches = QButtonGroup(self)
+        for index in (0, 1):
+            item = QPushButton(objectName="guideToggle")
+            item.setCheckable(True)
+            item.setAutoDefault(False)
+            self.switches.addButton(item, index)
+            row.addWidget(item)
+        self.switches.idClicked.connect(self._stage)
+        self.instructions = []
+        for i in range(3):
+            step = QHBoxLayout()
+            number = QLabel(str(i+1), objectName="stepNumber")
+            number.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            number.setFixedSize(22, 22)
+            step.addWidget(number, 0, Qt.AlignmentFlag.AlignTop)
+            instruction = QLabel(objectName="instruction")
+            instruction.setWordWrap(True)
+            step.addWidget(instruction, 1)
+            view.addLayout(step)
+            self.instructions.append(instruction)
+        self.note = QLabel(objectName="guideNote")
+        self.note.setWordWrap(True)
+        view.addWidget(self.note)
+        self.list.currentRowChanged.connect(self._topic)
+        self.select(topic)
+
+    def _practice(self):
+        self.close()
+        self.parent().open_example()
+
+    def select(self, key):
+        self.list.setCurrentRow(tuple(LESSONS).index(key))
+
+    def _topic(self, row):
+        if row < 0:
+            return
+        key = tuple(LESSONS)[row]
+        _, question, switches, steps, note = LESSONS[key]
+        self.question.setText(question)
+        self.diagram.topic = key
+        for index, text in enumerate(switches):
+            self.switches.button(index).setText(text)
+        self.switches.button(1).setChecked(True)
+        self._stage(1)
+        for widget, text in zip(self.instructions, steps):
+            widget.setText(text)
+        self.note.setText(note)
+
+    def _stage(self, index):
+        self.diagram.after = bool(index)
+        self.diagram.update()
+
+
+def show_guide(owner, topic):
+    guide = getattr(owner, "_guide", None)
+    if guide is None:
+        guide = GuideDialog(owner, topic)
+        owner._guide = guide
+        if isinstance(owner, QDialog):
+            owner.finished.connect(guide.close)
+    else:
+        guide.select(topic)
+    guide.show()
+    guide.raise_()
+    guide.activateWindow()
+    return guide
+
+
+def guide_button(parent, topic, text="看示例"):
+    control = QPushButton(text, objectName="guideLink")
+    control.setAutoDefault(False)
+    control.setAccessibleName(LESSONS[topic][0] + "操作示例")
+    control.setCursor(Qt.CursorShape.PointingHandCursor)
+    control.setToolTip("查看分步图解，不会更改当前工程")
+    control.clicked.connect(lambda: show_guide(parent, topic))
+    return control
+
+
+def dialog_bar(dialog, title, topic):
+    bar = WindowBar(dialog)
+    bar.title(title)
+    bar.actions.addWidget(guide_button(dialog, topic, "操作示例"))
+    QShortcut("F1", dialog, activated=lambda: show_guide(dialog, topic))
+    return bar
+
+
+def form_dialog(parent, title, topic="review", accept="应用"):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(title)
+    dialog.setMinimumWidth(405)
+    layout = QVBoxLayout(dialog)
+    bar = WindowBar(dialog, resizable=False)
+    caption = bar.title(title)
+    caption.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+    bar.actions.addWidget(guide_button(dialog, topic))
+    QShortcut("F1", dialog, activated=lambda: show_guide(dialog, topic))
+    layout.addWidget(bar)
+    form = QFormLayout()
+    layout.addLayout(form)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.button(QDialogButtonBox.StandardButton.Ok).setText(accept)
+    buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    return dialog, form

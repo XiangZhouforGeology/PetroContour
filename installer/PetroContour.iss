@@ -37,6 +37,10 @@ Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no
+#ifdef PetroContourSigned
+SignTool=PetroPublisher
+SignedUninstaller=yes
+#endif
 #ifdef AppIcon
 SetupIconFile={#AppIcon}
 #endif
