@@ -237,3 +237,31 @@ def test_local_pl29_csd_matches_imagej_on_fixed_shape_and_bins(tmp_path):
         [row["population_density_per_mm4"] for row in expected]
     )
     assert actual_metadata["fit"]["slope"] == pytest.approx(expected_metadata["fit"]["slope"])
+
+
+def test_pl29_raw_full_frame_automatic_is_separate_from_reviewed_csd():
+    from petrocontour.core import open_image
+    from petrocontour.project import Project, photo_sha256
+    from petrocontour.segmentation import apply_segmentation, segment_photo
+
+    root = os.environ.get("PETROCONTOUR_PL29_REVIEW")
+    if not root or not (Path(root) / "after/PL29-full.pcproj").is_file():
+        pytest.skip("Requires the private PL29 reference.")
+    reference = load_project(Path(root) / "after/PL29-full.pcproj")
+    path = Path(os.environ.get("PETROCONTOUR_PL29_PHOTO", reference.image_path))
+    if not path.is_file():
+        pytest.skip("Set PETROCONTOUR_PL29_PHOTO to the original mosaic.")
+    assert photo_sha256(path) == reference.sha256
+    image = open_image(path).image
+    assert image.size == (5690, 10086)
+    outlines, settings = segment_photo(image, None)
+    assert settings["raw_spans"] == 1_449_274
+    assert (settings["threshold"], settings["min_area_px"]) == (90, 61)
+    assert settings["excluded_by_capacity"] == 46_771
+    assert len(outlines) == 19_624
+    project = apply_segmentation(Project(path, reference.sha256, image.size), outlines, settings)
+    result = compute_results(project, image.size)
+    assert result.analysis.summary.target_area == 3_786_057
+    assert result.metadata["pending_in_scope"] == len(outlines)
+    assert "尚未标定" in result.note and not result.rows
+    assert len(reference.grains) == 761

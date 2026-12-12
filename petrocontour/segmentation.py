@@ -1,11 +1,12 @@
 """Full resolution, editable segmentation. No physical scale is needed to trace pixels."""
 
 from dataclasses import asdict, replace
+import heapq
 
 import numpy as np
 from PIL import Image, ImageOps
 
-from .core import _component_spans, _trace_spans
+from .core import _completed_components, _component_spans, _trace_spans
 from .csd_segmentation import SegmentationConfig, _threshold_roi
 from .project import photo_sha256
 from .review_masks import review_roi_mask
@@ -13,7 +14,8 @@ from .review_masks import review_roi_mask
 
 def automatic_config(image, valid):
     """Separate two luminance populations by Otsu and propose the smaller one."""
-    histogram = np.bincount(np.asarray(image.convert("L"))[valid], minlength=256)
+    mask = None if valid.all() else Image.fromarray(valid)
+    histogram = np.asarray(image.convert("L").histogram(mask))
     counts = histogram.cumsum().astype(float)
     total = counts[-1]
     sums = (histogram * np.arange(256)).cumsum()
@@ -48,15 +50,61 @@ def trace_categories(layers, minimum=1, maximum=None, *, span_limit=600_000, gra
     return contours
 
 
+def _filter_regions(pixels, config, automatic):
+    """Bound retained runs and outlines without truncating by scan order.
+
+    For automatic discovery only, evict entire area classes, smallest first.
+    The cutoff is monotone. No equal-area objects straddling it are split.
+    """
+    minimum = config.min_area_px
+    by_area, sizes = {}, []
+    kept = spans = eligible = 0
+    for runs in _completed_components(pixels, config.max_spans):
+        area = sum(right - left for _, left, right in runs)
+        if area < config.min_area_px or (config.max_area_px is not None and area > config.max_area_px):
+            continue
+        eligible += 1
+        if area < minimum:
+            continue
+        if area not in by_area:
+            heapq.heappush(sizes, area)
+            by_area[area] = []
+        by_area[area].append(runs)
+        kept += 1
+        spans += len(runs)
+        while kept > config.max_grains or spans > config.max_spans:
+            if not automatic:
+                raise ValueError("超出分割容量。请提高最小面积、增加去噪或缩小分析区。未更改手动参数。")
+            smallest = heapq.heappop(sizes)
+            removed = by_area.pop(smallest)
+            minimum = smallest + 1
+            kept -= len(removed)
+            spans -= sum(map(len, removed))
+    regions = [runs for group in by_area.values() for runs in group]
+    if not regions:
+        if eligible:
+            raise ValueError("同等大小的候选过多。请圈定较小分析区或按明暗或颜色分割。")
+        raise ValueError("没有符合条件的颗粒。请调整灰度、目标明暗或最小面积。原有轮廓已保留。")
+    for runs in regions:
+        runs.sort()
+    regions.sort(key=lambda runs: runs[0])
+    return regions, minimum, eligible - kept
+
+
 def segment_photo(image, roi, config=None):
     allowed = review_roi_mask(*image.size, roi)
     automatic = config is None
     if automatic:
         config = automatic_config(image, allowed)
-    _threshold_roi(image, 0, 0, allowed, config)
+    raw_spans = _threshold_roi(image, 0, 0, allowed, config, streaming=True)
+    regions, minimum, removed = _filter_regions(allowed, config, automatic)
     category = {"bright": "亮颗粒", "dark": "暗颗粒", "warm": "暖色颗粒"}[config.method]
-    outlines = trace_categories([(category, allowed)], config.min_area_px, config.max_area_px)
-    return outlines, {"source": "otsu" if automatic else "threshold", **asdict(config)}
+    outlines = [(category, _trace_spans(runs, 1.0, 1.0)) for runs in regions]
+    settings = {"source": "otsu" if automatic else "threshold", **asdict(config),
+                "raw_spans": raw_spans, "min_area_px": minimum}
+    if removed:
+        settings.update(initial_min_area_px=config.min_area_px, excluded_by_capacity=removed)
+    return outlines, settings
 
 
 def segment_samples(result, points, minimum, selected=None):

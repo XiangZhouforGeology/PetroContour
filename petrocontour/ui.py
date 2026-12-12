@@ -4,9 +4,9 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
     QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget,
@@ -29,7 +29,8 @@ from .review_history import ReviewHistoryMixin
 from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
-from .theme import STYLESHEET
+from .theme import current_theme, remember_theme, stylesheet, tone
+from .controls import BrandMark, FileLabel, LayerSwitch, ThemeButton, info_row
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -95,9 +96,9 @@ class SizeHistogram(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#131f1b"))
+        painter.setBrush(tone(self, "field"))
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 6, 6)
-        painter.setPen(QColor("#93b2a5"))
+        painter.setPen(tone(self, "muted"))
         if not self.values:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "确认完整颗粒后显示粒径分布")
             return
@@ -109,15 +110,15 @@ class SizeHistogram(QWidget):
             bins[index] += 1
         left, right = 11, self.width() - 11
         top, bottom = 12, self.height() - 25
-        painter.setPen(QPen(QColor("#415c51"), 1))
+        painter.setPen(QPen(tone(self, "edge"), 1))
         painter.drawLine(left, bottom, right, bottom)
         step = (right - left) / count
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#82c4ad"))
+        painter.setBrush(tone(self, "action"))
         for index, number in enumerate(bins):
             height = (bottom - top) * number / max(bins)
             painter.drawRect(QRectF(left + index * step + 3, bottom - height, max(1, step - 6), height))
-        painter.setPen(QColor("#a1bfb2"))
+        painter.setPen(tone(self, "muted"))
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignLeft, display(low))
         painter.drawText(QRectF(left, bottom + 3, right - left, 19), Qt.AlignmentFlag.AlignRight, f"{display(high)} {self.unit}")
 
@@ -130,7 +131,9 @@ class MainWindow(
         super().__init__()
         self.setWindowTitle("PetroContour")
         self.setWindowIcon(QIcon(str(ASSETS / "petrocontour.ico")))
-        self.setStyleSheet(STYLESHEET)
+        self.theme_key = current_theme()
+        self.setStyleSheet(stylesheet(self.theme_key))
+        self._initial_position = True
         available = self.screen().availableGeometry()
         self.resize(min(1480, available.width()-32), min(920, available.height()-32))
         self.setMinimumSize(1050, 575)
@@ -155,6 +158,21 @@ class MainWindow(
         self._create_actions()
         self._sync_project()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._initial_position and not self.isMaximized() and not self.isFullScreen():
+            self._initial_position = False
+            bounds = self.screen().availableGeometry()
+            self.move(bounds.center() - self.rect().center())
+
+    def _choose_theme(self, key):
+        remember_theme(key)
+        for window in QApplication.topLevelWidgets():
+            if isinstance(window, MainWindow):
+                window.theme_key = key
+                window.theme_button.select(key)
+                window.setStyleSheet(stylesheet(key))
+
     def _create_shell(self):
         workspace = QWidget(objectName="workspace")
         self.setCentralWidget(workspace)
@@ -164,11 +182,7 @@ class MainWindow(
 
         self.bar = WindowBar(self, main=True)
         header_layout = self.bar.actions
-        icon = label("")
-        icon.setPixmap(self.windowIcon().pixmap(36, 36))
-        icon.setFixedSize(36, 36)
-        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        header_layout.addWidget(icon)
+        header_layout.addWidget(BrandMark())
         identity = QVBoxLayout()
         identity.setSpacing(0)
         brand = label("PetroContour", "brand")
@@ -178,7 +192,7 @@ class MainWindow(
             identity.addWidget(widget)
         header_layout.addLayout(identity)
         header_layout.addSpacing(12)
-        self.document_title = label("", "document")
+        self.document_title = FileLabel("", objectName="document")
         self.document_title.setTextFormat(Qt.TextFormat.PlainText)
         self.document_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.document_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -195,13 +209,18 @@ class MainWindow(
         self.more_button.setToolTip("工程另存为、读取标尺、视野定位、记录与导出")
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         header_layout.addWidget(self.more_button)
+        self.theme_button = ThemeButton()
+        self.theme_button.select(self.theme_key)
+        self.theme_button.chosen.connect(self._choose_theme)
+        header_layout.addWidget(self.theme_button)
         layout.addWidget(self.bar)
 
         content = QVBoxLayout()
-        content.setContentsMargins(12, 10, 12, 8)
+        content.setContentsMargins(16, 14, 16, 9)
         layout.addLayout(content, 1)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(16)
         self.splitter.addWidget(self._build_left())
         self.splitter.addWidget(self._build_center())
         self.sidebar = QStackedWidget()
@@ -211,7 +230,7 @@ class MainWindow(
         self.sidebar.addWidget(self._build_right())
         self.splitter.addWidget(self.sidebar)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([235, 920, 357])
+        self.splitter.setSizes([250, 920, 370])
         content.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
@@ -222,6 +241,9 @@ class MainWindow(
         self.cursor_position = label("", "statusBarText")
         footer.addWidget(self.message, 1)
         footer.addWidget(self.cursor_position)
+        self.author = button("中国地质大学（武汉）  周翔", self.about, "credit", "关于 PetroContour · zhouxiang@cug.edu.cn")
+        footer.addSpacing(12)
+        footer.addWidget(self.author)
         content.addLayout(footer)
         self.set_mode("select")
 
@@ -245,8 +267,9 @@ class MainWindow(
         self.illumination = QComboBox()
         self.illumination.addItems(["观测方式未注明", "单偏光（PPL）", "正交偏光（XPL）", "反射光", "背散射电子（BSE）", "其他"])
         layout.addWidget(self.specimen)
-        layout.addWidget(self.target)
-        layout.addWidget(self.illumination)
+        layout.addLayout(info_row(self, self.target, "target"))
+        self.illumination.setAccessibleName("观测方式")
+        layout.addLayout(info_row(self, self.illumination, "illumination"))
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.currentTextChanged.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
@@ -259,7 +282,7 @@ class MainWindow(
             self.tool_group.addButton(widget)
         self.spacing_btn = button("已知每像素长度…", self.device_calibration, tip="有仪器标定值时输入实际长度，无需在图中画线")
         layout.addWidget(self.tools["calibrate"])
-        layout.addWidget(self.spacing_btn)
+        layout.addLayout(info_row(self, self.spacing_btn, "spacing"))
         layout.addWidget(self.tools["roi"])
         layout.addWidget(frame("rule"))
         layout.addLayout(self._section("02   分割", "segment"))
@@ -268,11 +291,15 @@ class MainWindow(
         self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
         self.gray_sampling_btn = button("点取多组灰度…", self.open_gray_sampling)
         self.mask_btn = button("导入类别或元素掩膜…", self._import_masks)
-        for widget in (self.auto_btn, self.suggest_btn, self.gray_sampling_btn, self.mask_btn):
-            layout.addWidget(widget)
+        layout.addLayout(info_row(self, self.auto_btn, "automatic"))
+        self.segment_note = label("", "attention", True)
+        layout.addWidget(self.segment_note)
+        layout.addWidget(self.suggest_btn)
+        layout.addWidget(self.gray_sampling_btn)
+        layout.addLayout(info_row(self, self.mask_btn, "mask"))
         layout.addWidget(frame("rule"))
         layout.addLayout(self._section("03   复核与修订", "review"))
-        for mode in ("select", "grain", "pan"):
+        for mode in ("select", "grain"):
             layout.addWidget(self.tools[mode])
         history = QHBoxLayout()
         self.undo_btn = button("撤销", self.undo, tip="撤销上一步 · Ctrl+Z")
@@ -299,26 +326,34 @@ class MainWindow(
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         bar = frame("canvasBar")
-        toolbar = QHBoxLayout(bar)
-        toolbar.setContentsMargins(10, 6, 7, 6)
-        self.image_title = label("图像视野", "fileTitle")
+        controls = QVBoxLayout(bar)
+        controls.setContentsMargins(10, 9, 10, 8)
+        controls.setSpacing(6)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+        controls.addLayout(toolbar)
+        self.canvas = AnnotationCanvas()
+        self.layer = LayerSwitch()
+        self.layer.currentIndexChanged.connect(self._switch_layer)
+        toolbar.addWidget(self.layer)
+        toolbar.addStretch(1)
+        pan = self.tools["pan"]
+        pan.setObjectName("pan")
+        toolbar.addWidget(pan)
+        view = QHBoxLayout()
+        view.setSpacing(5)
+        controls.addLayout(view)
+        self.image_title = FileLabel("图像视野", objectName="fileTitle")
         self.image_title.setTextFormat(Qt.TextFormat.PlainText)
         self.image_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        toolbar.addWidget(self.image_title, 1)
+        view.addWidget(self.image_title, 1)
         self.zoom_label = label("—", "subtle")
-        toolbar.addWidget(self.zoom_label)
-        self.canvas = AnnotationCanvas()
-        self.layer = QComboBox()
-        for name, value in (("原图", "original"), ("叠加复核", "overlay"), ("分割图", "mask")):
-            self.layer.addItem(name, value)
-        self.layer.setCurrentIndex(1)
-        self.layer.currentIndexChanged.connect(lambda: self.canvas.set_layer(self.layer.currentData()))
-        toolbar.addWidget(self.layer)
+        view.addWidget(self.zoom_label)
         for text, slot, tip in [
             ("−", self.canvas.zoom_out, "缩小"), ("＋", self.canvas.zoom_in, "放大"),
             ("适合", self.canvas.fit_image, "适合窗口"), ("1:1", self.canvas.original_size, "原始像素尺寸"),
         ]:
-            toolbar.addWidget(button(text, slot, tip=tip))
+            view.addWidget(button(text, slot, "zoom", tip))
         layout.addWidget(bar)
         layout.addWidget(self.canvas, 1)
         canvas_footer = frame("canvasFooter")
@@ -327,6 +362,9 @@ class MainWindow(
         self.mode_hint = label("", "subtle")
         self.mode_hint.setWordWrap(True)
         footer.addWidget(self.mode_hint, 1)
+        self.original_hint = label("原图仅供对照，拖动可平移。切换到叠加复核或分割图继续编辑。", "subtle", True)
+        self.original_hint.hide()
+        footer.addWidget(self.original_hint, 1)
         self.show_labels = QCheckBox("颗粒编号")
         self.canvas.set_show_labels(False)
         footer.addWidget(self.show_labels)
@@ -343,6 +381,12 @@ class MainWindow(
         self.canvas.deletion_requested.connect(self.delete_grain)
         self.canvas.drawing_cancelled.connect(lambda: self.set_mode("select"))
         return panel
+
+    def _switch_layer(self, _):
+        chosen = self.layer.currentData()
+        self.mode_hint.setVisible(chosen != "original")
+        self.original_hint.setVisible(chosen == "original")
+        self.canvas.set_layer(chosen)
 
     def _build_welcome(self):
         panel = frame("inspector")
@@ -459,7 +503,8 @@ class MainWindow(
         self.grain_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.grain_table.setAlternatingRowColors(True)
         self.grain_table.itemSelectionChanged.connect(self._table_selection)
-        self.grain_table.setMinimumHeight(103)
+        self.grain_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.grain_table.setMinimumHeight(150)
         self._build_review_controls(layout, display, STATUSES)
         layout.addWidget(self.grain_table, 1)
         scroll = QScrollArea(objectName="inspectorScroll")
@@ -729,8 +774,20 @@ class MainWindow(
         self.dirty = False
         self._title()
 
+    def _show_segment_settings(self):
+        settings = self.project.segmentation if self.project else {}
+        excluded = settings.get("excluded_by_capacity")
+        self.segment_note.setVisible(bool(excluded))
+        self.segment_note.setTextFormat(Qt.TextFormat.PlainText)
+        if excluded:
+            self.segment_note.setText(
+                f"最小面积自动调至 {settings.get('min_area_px')} px²，另排除 {excluded:,} 个小候选。"
+                "细粒研究请缩小分析区或手动分割。"
+            )
+
     def _sync_project(self):
         project = self.project
+        self._show_segment_settings()
         self.sidebar.setCurrentIndex(int(project is not None))
         for widget in (self.specimen, self.target, self.illumination):
             widget.setEnabled(project is not None)
@@ -769,11 +826,6 @@ class MainWindow(
         self.document_title.setText(self.project_path.name if self.project_path else stem)
         self.save_btn.setToolTip("保存工程 · Ctrl+S" + (f"\n{self.project_path}" if self.project_path else ""))
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "image_title"):
-            self.image_title.setVisible(self.width() >= 1120)
-
     def _metadata_edited(self, *_):
         if not self.project:
             return
@@ -789,6 +841,7 @@ class MainWindow(
     def _refresh_annotations(self):
         self._last_result = None
         p = self.project
+        self._show_segment_settings()
         if p:
             palette = colors_for(p.grains)
             self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
@@ -878,8 +931,10 @@ class MainWindow(
         y_scale = self._positive(current.y_per_pixel if current else 1)
         unit = self._unit_box()
         if current:
+            if unit.findText(current.unit) < 0:
+                unit.addItem(current.unit)
             unit.setCurrentText(current.unit)
-        form.addRow("例如 100 个像素代表 50 µm，每像素填 0.5，单位选 µm。")
+        form.addRow(QLabel("例如 100 个像素代表 50 µm，每像素填 0.5，单位选 µm。", wordWrap=True))
         same = QCheckBox("横纵比例相同", checked=x_scale.value() == y_scale.value())
         same.toggled.connect(y_scale.setDisabled)
         y_scale.setDisabled(same.isChecked())
@@ -894,7 +949,7 @@ class MainWindow(
             self.project.calibration = Calibration(x_scale.value(), y_scale.value(), unit.currentText())
             self.project.calibration_line = None
             self._refresh_annotations()
-            self.notice("已应用设备标定。")
+            self.notice(f"已应用标定 · 横向 {x_scale.value():g}，纵向 {y_scale.value():g} {unit.currentText()}/px。")
 
     def clear_calibration(self):
         if self.project and self.project.calibration:
@@ -945,14 +1000,14 @@ class MainWindow(
     @staticmethod
     def _unit_box():
         widget = QComboBox()
-        widget.addItems(["µm", "mm", "cm"])
+        widget.addItems(["µm", "mm", "cm", "nm", "m"])
         return widget
 
     def suggest(self):
         if not self.project:
             return
         dialog, form = self._form("在缩略图中补找颗粒", "segment")
-        form.addRow("最多补找 30 颗，仅用于查漏。全分辨率请用“分割”。")
+        form.addRow(QLabel("最多补找 30 颗，仅用于查漏。全分辨率请用“分割”。", wordWrap=True))
         threshold = QSpinBox(minimum=0, maximum=255, value=128)
         polarity = QComboBox()
         polarity.addItems(["亮颗粒", "暗颗粒"])
@@ -1163,13 +1218,32 @@ class MainWindow(
         return target
 
     def about(self):
-        QMessageBox.about(
-            self, "关于 PetroContour",
-            f"PetroContour {__version__}\n\n火成岩薄片二维颗粒测量。"
-            "\n\n示例照片：南京大学岩石教学薄片显微图像数据集，CC BY 4.0。"
-            "\nhttps://doi.org/10.11922/sciencedb.j00001.00097"
-            "\n\n使用 Qt / PySide6（LGPL-3.0）。许可与源码位置见安装目录中的第三方说明。",
-        )
+        dialog = QDialog(self, objectName="softwareInfo")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle("关于 PetroContour")
+        dialog.setFixedWidth(420)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 14, 20, 20)
+        layout.setSpacing(12)
+        bar = WindowBar(dialog, resizable=False)
+        bar.title("关于 PetroContour")
+        layout.addWidget(bar)
+        layout.addWidget(label(f"PetroContour   v{__version__}", "brand"))
+        layout.addWidget(label("岩相粒度定量分析 · 二维颗粒复核与晶体粒度分布"))
+        layout.addWidget(frame("rule"))
+        layout.addWidget(label("中国地质大学（武汉）  周翔", "section"))
+        email = label(f'<a style="color:{tone(self, "accent").name()}" '
+                      'href="mailto:zhouxiang@cug.edu.cn">zhouxiang@cug.edu.cn</a>')
+        email.setOpenExternalLinks(True)
+        email.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction |
+                                      Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(email)
+        layout.addWidget(frame("rule"))
+        layout.addWidget(label("示例照片来自南京大学岩石教学薄片显微图像数据集（CC BY 4.0）。"
+                               "\nhttps://doi.org/10.11922/sciencedb.j00001.00097"
+                               "\n\n使用 Qt / PySide6（LGPL-3.0）。许可与源码位置见安装目录中的第三方说明。",
+                               "subtle", True))
+        dialog.open()
 
     def closeEvent(self, event):
         if self._allow_replace():

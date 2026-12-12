@@ -6,6 +6,8 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget,
 )
 
+from .theme import tone
+
 
 class _WindowButton(QPushButton):
     def __init__(self, title, role, slot):
@@ -20,11 +22,12 @@ class _WindowButton(QPushButton):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        if self.underMouse() or self.isDown() or self.hasFocus():
-            p.setBrush(QColor("#b7464c" if self.role == "close" else "#335148"))
+        active = self.underMouse() or self.isDown() or self.hasFocus()
+        if active:
+            p.setBrush(QColor("#bd3445") if self.role == "close" else tone(self, "hover"))
             p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(self.rect(), 5, 5)
-        p.setPen(QPen(QColor("#e1efea"), 1.2))
+        p.setPen(QPen(QColor("#ffffff") if active and self.role == "close" else tone(self, "ink"), 1.2))
         p.translate(self.width() // 2, self.height() // 2)
         if self.role == "min":
             p.drawLine(-6, 0, 6, 0)

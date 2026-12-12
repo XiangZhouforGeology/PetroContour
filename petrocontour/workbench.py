@@ -151,7 +151,7 @@ class WorkbenchMixin:
         form.addRow("最小面积（px²）", minimum)
         form.addRow("最大面积（px²）", maximum)
         form.addRow("中值去噪", median)
-        form.addRow("按显示灰度分割。高位深原始数值请用灰度取样。")
+        form.addRow(QLabel("按显示灰度分割。高位深原始数值请用灰度取样。", wordWrap=True))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             if 0 < maximum.value() < minimum.value():
                 self.fail("面积范围无效", "最大面积不能小于最小面积。")
@@ -174,8 +174,8 @@ class WorkbenchMixin:
         if not paths:
             return
         dialog, form = self._form("导入分割掩膜", "data")
-        form.addRow(f"{len(paths)} 个文件 · 必须已配准且与原图同尺寸。")
-        form.addRow("零值为背景。默认每个文件的非零像素为一类。")
+        form.addRow(QLabel(f"{len(paths)} 个文件 · 必须已配准且与原图同尺寸。", wordWrap=True))
+        form.addRow(QLabel("零值为背景。默认每个文件的非零像素为一类。", wordWrap=True))
         by_value = QCheckBox("按不同非零整数值区分类别")
         form.addRow(by_value)
         minimum = QSpinBox(minimum=1, maximum=50_000_000, value=1)
@@ -225,7 +225,9 @@ class WorkbenchMixin:
         self.update_timer.stop()
         self.recalculate()
         summary = result.analysis.summary
-        self.notice(f"分割完成 · {len(project.grains):,} 个轮廓，完整 {summary.complete_count:,} 个。"
+        minimum = project.segmentation.get("min_area_px")
+        cutoff = f"最小面积 {minimum} px² · " if minimum else ""
+        self.notice(f"分割完成 · {cutoff}{len(project.grains):,} 个轮廓，完整 {summary.complete_count:,} 个。"
                     + (result.note or "点击颗粒复核，或查看结果。"))
         return True
 

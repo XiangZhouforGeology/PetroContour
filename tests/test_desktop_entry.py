@@ -7,11 +7,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QFileDialog, QMenuBar, QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QLabel, QMenuBar, QMessageBox, QPushButton,
+)
 
-from petrocontour import ui
+from petrocontour import theme, ui
+from petrocontour.core import Calibration
 from petrocontour.guides import LESSONS, show_guide
 from petrocontour.minerals import MINERALS
 from petrocontour.project import Project, load_project, photo_sha256, save_project
@@ -22,6 +26,8 @@ from petrocontour.ui import MainWindow
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "appearance.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(theme, "preferences", lambda: settings)
     window = MainWindow()
     window.resize(1060, 700)
     window.show()
@@ -237,3 +243,145 @@ def test_shortcuts_coexist_with_custom_mineral_input(desk):
     assert not w.dirty and load_project(w.project_path).target == "grshv"
     QTest.keyClick(w.canvas, Qt.Key.Key_F1)
     assert w._guide.isVisible() and w._guide.diagram.topic == "scale"
+
+
+def test_center_first_show_and_remember_user_position_during_session(desk):
+    w, _ = desk
+    delta = w.frameGeometry().center() - w.screen().availableGeometry().center()
+    assert delta.manhattanLength() <= 2
+    w.move(42, 33)
+    position = w.pos()
+    w.hide()
+    w.show()
+    QApplication.processEvents()
+    assert w.pos() == position
+
+
+def test_clear_mineral_button_inside_editor_and_reselect(desk):
+    w, photo = desk
+    assert w._open_photo(photo)
+    edit = w.target.lineEdit()
+    clear = edit.findChild(QAbstractButton, "clearMineral")
+    for value in ["普通辉石", "Fe 富集区域", "普通辉石"]:
+        w.target.setCurrentText(value)
+        QApplication.processEvents()
+        assert clear.isVisible() and edit.rect().contains(clear.geometry())
+        assert clear.height() >= 16 and edit.textMargins().right() >= clear.width()
+        QTest.mouseClick(clear, Qt.MouseButton.LeftButton)
+        assert w.project.target == "" and not clear.isVisible() and w.target.currentIndex() == -1
+    w.target.setCurrentIndex(w.target.findText("普通辉石"))
+    assert w.project.target == "普通辉石"
+
+
+@pytest.mark.parametrize(("topic", "expected"), [
+    ("target", "Fe 富集区"), ("illumination", "XPL"), ("spacing", "0.5"),
+    ("automatic", "20 px²"), ("mask", "单通道"),
+])
+def test_context_help_opens_local_popups_without_changing_the_project(desk, topic, expected):
+    w, photo = desk
+    assert w._open_photo(photo)
+    trigger = w.findChild(QAbstractButton, "info_" + topic)
+    QTest.mouseClick(trigger, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    dialog = w.findChild(QDialog, "fieldHelp")
+    assert dialog.isVisible()
+    assert any(expected in line.text() for line in dialog.findChildren(QLabel))
+    dialog.reject()
+    assert not w.dirty and w.project == load_project(w.project_path)
+
+
+def test_spacing_popup_linking_units_cancel_undo_and_save(desk):
+    w, photo = desk
+    assert w._open_photo(photo)
+    captured = []
+
+    def set_spacing():
+        dialog = QApplication.activeModalWidget()
+        if not isinstance(dialog, QDialog):
+            return
+        try:
+            x, y = dialog.findChildren(QDoubleSpinBox)
+            same = dialog.findChild(QCheckBox)
+            x.setValue(0.5)
+            linked = same.isChecked() and not y.isEnabled() and y.value() == 0.5
+            same.click()
+            y.setValue(0.7)
+            captured.append((linked, y.isEnabled()))
+            dialog.findChild(QComboBox).setCurrentText("mm")
+            ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+            QTest.mouseClick(ok, Qt.MouseButton.LeftButton)
+        finally:
+            if dialog.isVisible():
+                dialog.reject()
+
+    QTimer.singleShot(0, set_spacing)
+    QTest.mouseClick(w.spacing_btn, Qt.MouseButton.LeftButton)
+    assert captured == [(True, True)]
+    assert w.project.calibration == Calibration(0.5, 0.7, "mm")
+    assert w.project.calibration_line is None and w.dirty
+    w.undo()
+    assert w.project.calibration is None
+    w.redo()
+    assert w.save_current()
+    assert load_project(w.project_path).calibration == Calibration(0.5, 0.7, "mm")
+
+
+def test_form_instructions_render_and_cancel_without_editing(desk, monkeypatch):
+    w, photo = desk
+    assert w._open_photo(photo)
+    dialogs = []
+
+    def cancel(dialog):
+        dialogs.append(dialog.windowTitle())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", cancel)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: ([str(photo)], ""))
+    w.spacing_btn.click()
+    w.suggest_btn.click()
+    w.find_action.trigger()
+    w.mask_btn.click()
+    assert dialogs == ["输入每个像素代表的实际长度", "按亮度或颜色分割", "在缩略图中补找颗粒", "导入分割掩膜"]
+    assert not w.dirty and w.project == load_project(w.project_path)
+
+
+def test_layer_buttons_and_pan_allow_comparison_without_losing_draft(desk):
+    w, photo = desk
+    assert w._open_photo(photo)
+    assert not isinstance(w.layer, QComboBox) and w.splitter.handleWidth() >= 14
+    assert w.tools["pan"].parentWidget() is w.layer.parentWidget()
+    w.tools["pan"].click()
+    assert w.canvas._mode == "pan"
+    w.tools["grain"].click()
+    QTest.mouseClick(w.canvas, Qt.MouseButton.LeftButton, pos=w.canvas._to_view((25, 20)).toPoint())
+    draft = list(w.canvas._draft)
+    assert draft
+    for index, value in [(0, "original"), (2, "mask"), (1, "overlay")]:
+        QTest.mouseClick(w.layer.group.button(index), Qt.MouseButton.LeftButton)
+        assert w.layer.currentData() == w.canvas._layer == value
+        assert w.canvas._draft == draft and w.canvas._mode == "grain"
+    assert not w.dirty
+
+
+def test_themes_persist_across_examples_and_about_contact_is_clickable(desk):
+    w, photo = desk
+    assert w._open_photo(photo)
+    assert w.theme_key == "porcelain" and len(w.theme_button.items) >= 4
+    example = w.open_example()
+    sheets = set()
+    for key, action in w.theme_button.items.items():
+        action.trigger()
+        assert w.theme_key == example.theme_key == theme.current_theme() == key
+        sheets.add(w.styleSheet())
+    assert len(sheets) == len(theme.THEMES)
+    example.close()
+    new = MainWindow()
+    assert new.theme_key == w.theme_key
+    new.close()
+    w.author.click()
+    dialog = w.findChild(QDialog, "softwareInfo")
+    labels = dialog.findChildren(QLabel)
+    assert any("中国地质大学（武汉）" in line.text() and "周翔" in line.text() for line in labels)
+    assert any("mailto:zhouxiang@cug.edu.cn" in line.text() and line.openExternalLinks() for line in labels)
+    dialog.reject()
+    assert not w.dirty

@@ -74,20 +74,20 @@ class ExampleDiagram(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor("#0e1b19"))
+        p.fillRect(self.rect(), QColor("#152032"))
         factor = min(self.width()/510, self.height()/145)
         p.translate((self.width()-510*factor)/2, (self.height()-145*factor)/2)
         p.scale(factor, factor)
         font = p.font()
         font.setPixelSize(14)
         p.setFont(font)
-        mint, amber, blue, white = "#8ee3c4", "#f6b979", "#a8bafa", "#f3faf7"
+        sky, amber, blue, white = "#92caff", "#f6b979", "#a8bafa", "#f3faf7"
 
         def text(x, y, content, color=white):
             p.setPen(QColor(color))
             p.drawText(QPointF(x, y), content)
 
-        def line(x1, y1, x2, y2, color=mint):
+        def line(x1, y1, x2, y2, color=sky):
             p.setPen(QPen(QColor(color), 2))
             p.drawLine(x1, y1, x2, y2)
 
@@ -99,7 +99,7 @@ class ExampleDiagram(QWidget):
         key, after = self.topic, self.after
         if key == "save":
             text(30, 32, "A.tif     原始照片")
-            text(30, 65, "A.pcproj     可编辑工程", mint)
+            text(30, 65, "A.pcproj     可编辑工程", sky)
             text(30, 101, "A.tif-PetroContour" if after else "Ctrl + S    更新工程", amber)
             if after:
                 line(195, 97, 246, 97)
@@ -110,26 +110,26 @@ class ExampleDiagram(QWidget):
             for i, row in enumerate([("颗粒编号", "长轴 (mm)", "短轴 (mm)"),
                                      ("G0001", "0.25", "0.14"), ("G0002", "0.31", "0.16")]):
                 for j, cell in enumerate(row):
-                    text(45 + j*153, 36 + i*40, cell, mint if not i else white)
+                    text(45 + j*153, 36 + i*40, cell, sky if not i else white)
             line(32, 51, 472, 51)
         elif key == "shape":
-            grain(146, 73, 100, 49, "#255147", mint)
+            grain(146, 73, 100, 49, "#253f68", sky)
             line(46, 73, 246, 73, white)
             line(146, 24, 146, 122, amber)
             if after:
                 line(112, 92, 180, 54, blue)
-                text(278, 53, "S  ∶  I  ∶  L    =    1  ∶  2  ∶  4", mint)
+                text(278, 53, "S  ∶  I  ∶  L    =    1  ∶  2  ∶  4", sky)
                 text(278, 90, "S/I  =  0.5      I/L  =  0.5")
             else:
                 text(280, 57, "长轴  200 px    短轴  100 px")
-                text(280, 90, "截面宽长比    0.50", mint)
+                text(280, 90, "截面宽长比    0.50", sky)
         elif key == "review":
-            grain(195, 72, 78, 47, "#346757")
-            grain(313, 72, 70, 53, "#91643d" if after else "#346757")
+            grain(195, 72, 78, 47, "#345783")
+            grain(313, 72, 70, 53, "#91643d" if after else "#345783")
             if after:
                 p.save()
                 p.setClipRect(0, 0, 255, 145)
-                grain(195, 72, 78, 47, "#346757")
+                grain(195, 72, 78, 47, "#345783")
                 p.restore()
             line(255, 11, 255, 134, white if after else amber)
             for y in (11, 134):
@@ -137,36 +137,36 @@ class ExampleDiagram(QWidget):
             text(159, 78, "G0001")
             text(292, 78, "G0002" if after else "G0001")
         else:
-            colors = (mint, amber, blue)
-            p.fillRect(16, 10, 478, 89, QColor("#303c39" if key != "segment" else "#3c3c3c"))
+            colors = (sky, amber, blue)
+            p.fillRect(16, 10, 478, 89, QColor("#323d50" if key != "segment" else "#3c3c3c"))
             for i, (x, y, w, h) in enumerate(((106, 53, 50, 27), (242, 55, 66, 34), (390, 50, 59, 26))):
                 level = (62, 82, 134)[i]
                 shade = QColor(level, level, level) if key == "gray" else "#b9b9b9"
                 border = None
                 if key == "scope":
-                    shade = mint if i != 1 else ("#303c39" if after else amber)
+                    shade = sky if i != 1 else ("#323d50" if after else amber)
                 if key == "data" or (key == "gray" and after):
                     shade = colors[i] if key == "gray" else colors[i % 2]
                 if key == "segment" and after:
-                    border = mint
+                    border = sky
                 grain(x, y, w, h, shade, border)
                 if key == "gray" or key == "data":
                     text(x-10, y+5, str(level if key == "gray" else i%2+1),
-                         "#152421" if after or key == "data" else white)
+                         "#152033" if after or key == "data" else white)
             if key == "scale":
                 if after:
                     p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.setPen(QPen(QColor(mint), 2, Qt.PenStyle.DashLine))
+                    p.setPen(QPen(QColor(sky), 2, Qt.PenStyle.DashLine))
                     p.drawRect(23, 16, 464, 77)
                 line(32, 120, 232, 120, white)
                 for x in (32, 232):
                     line(x, 113, x, 127, amber if after else white)
-                text(253, 125, "100 µm    /    200 px  =  0.5 µm/px" if after else "100 µm", mint)
+                text(253, 125, "100 µm    /    200 px  =  0.5 µm/px" if after else "100 µm", sky)
             else:
                 text(24, 126, {"segment": "亮颗粒    ≥ 140      ·      三个连通区域",
                                "scope": "斜长石  2 颗" + ("" if after else "      ·      橄榄石  1 颗"),
                                "gray": "灰度取样     62  /  82  /  134      ·      容差 ±6",
-                               "data": "0  背景      1  类别一      2  类别二"}[key], mint)
+                               "data": "0  背景      1  类别一      2  类别二"}[key], sky)
         p.end()
 
 

@@ -97,6 +97,13 @@ def compute_results(project, size):
     sample = analysis.measurements
     note = ""
     warnings = []
+    settings = project.segmentation
+    if settings.get("excluded_by_capacity"):
+        warnings.append(
+            f"自动分割的最小面积从 {settings['initial_min_area_px']} 调至 {settings['min_area_px']} px²，"
+            f"另有 {settings['excluded_by_capacity']:,} 个较小候选未纳入。"
+            "这会影响小粒径分布。可缩小分析区，或用“按明暗或颜色分割”指定最小面积。"
+        )
     if unreviewed:
         warnings.append(f"试算含 {unreviewed} 个待复核轮廓。颗粒边界及类别仍需核对。")
     if not math.isclose(sum(m.area or 0 for m in analysis.measurements), summary.target_area, rel_tol=1e-10):

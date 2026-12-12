@@ -17,7 +17,7 @@ from .project import ProjectError, load_project, photo_sha256, save_project
 from .review_masks import review_roi_mask
 
 
-PALETTE = ("#65e2bf", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#75cdec", "#ef816a", "#c8e99a")
+PALETTE = ("#63b5ff", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#53d3da", "#ef816a", "#c8e99a")
 MANIFEST = "petrocontour-results.json"
 ARTIFACTS = {
     "project.pcproj", "measurements.csv", "summary.csv", "categories.csv", "segmentation.png",

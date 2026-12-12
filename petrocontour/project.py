@@ -174,6 +174,11 @@ def load_project(path: Path) -> Project:
             raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
         if not isinstance(record.get("segmentation", {}), dict):
             raise ProjectError("项目中的分割参数无效。")
+        settings = record.get("segmentation", {})
+        if "excluded_by_capacity" in settings:
+            for name in ("min_area_px", "initial_min_area_px", "excluded_by_capacity"):
+                if type(settings.get(name)) is not int or settings[name] < 1:
+                    raise ProjectError("项目中的自动分割面积与排除数量无效。")
         image = record["image"]
         source = (path.resolve().parent / image["path"]).resolve()
         oriented_size = tuple(image.get("oriented_size", ()))

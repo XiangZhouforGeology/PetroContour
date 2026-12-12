@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
     QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
@@ -20,12 +20,13 @@ from PySide6.QtWidgets import (
 from .canvas import AnnotationCanvas, _path
 from .gray_sampling import open_gray, read_gray, recognize_grays
 from .guides import dialog_bar
+from .project_output import PALETTE
 
 _MAX_SAMPLES = 64
 _OVERLAY_TILE = 512
 _OVERLAY_TILE_LIMIT = 36
 _OVERLAY_PREVIEW_EDGE = 1536
-_BASE_COLORS = ("#65e2bf", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#75cdec")
+_BASE_COLORS = PALETTE[:6]
 
 
 def _color(index):
@@ -422,7 +423,9 @@ class GraySamplingDialog(QDialog):
             self.table.setRowCount(len(self.samples))
             for index, sample in enumerate(self.samples):
                 level = QTableWidgetItem(_level_text(sample.level))
-                level.setForeground(_color(index))
+                swatch = QPixmap(12, 12)
+                swatch.fill(_color(index))
+                level.setIcon(QIcon(swatch))
                 self.table.setItem(index, 0, level)
                 count = self.result.class_counts[index] if self.result else None
                 counts = (

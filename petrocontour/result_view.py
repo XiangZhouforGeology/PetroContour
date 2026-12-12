@@ -4,7 +4,7 @@ from collections import Counter
 import math
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
+from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
@@ -16,6 +16,7 @@ from .canvas import AnnotationCanvas
 from .csd_export import COLUMNS
 from .guides import guide_button, show_guide
 from .window_frame import WindowBar
+from .theme import tone
 from .project import ResultOptions
 from .project_output import colors_for
 
@@ -101,10 +102,11 @@ class Plot(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#101d1b"))
+        painter.fillRect(self.rect(), tone(self, "field"))
         align = Qt.AlignmentFlag.AlignCenter
         points = [y for _, _, values in self.series for _, y in values if y is not None]
         if not points:
+            painter.setPen(tone(self, "ink"))
             painter.drawText(self.rect(), align, "当前没有可绘制的数据")
             return
         values = points + [v for _, start, stop in self.intervals for v in (start, stop) if v is not None]
@@ -118,20 +120,20 @@ class Plot(QWidget):
         def xy(x, y):
             return QPointF(left + x * (right - left) / self.x_max, base - (y - low) * (base - top) / (high - low))
 
-        painter.setPen(QColor("#c0d5cc"))
+        painter.setPen(tone(self, "ink"))
         painter.drawText(14, 20, self.y_label)
         painter.drawText(QRectF(left, base + 23, right - left, 21), align, self.x_label)
         for i in range(6):
             x, y = i * self.x_max / 5, low + i * (high - low) / 5
             pos = xy(x, y)
-            painter.setPen(QPen(QColor("#28433b"), 1))
+            painter.setPen(QPen(tone(self, "border"), 1))
             painter.drawLine(xy(0, y), xy(self.x_max, y))
             painter.drawLine(xy(x, low), xy(x, high))
-            painter.setPen(QColor("#9ebeb0"))
+            painter.setPen(tone(self, "muted"))
             painter.drawText(QRectF(1, pos.y() - 9, left - 7, 18),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, fmt(y, 3))
             painter.drawText(QRectF(pos.x() - 38, base + 3, 76, 18), align, fmt(x, 3))
-        painter.setPen(QPen(QColor("#68948e"), 1.5))
+        painter.setPen(QPen(tone(self, "muted"), 1.5))
         for x, start, stop in self.intervals:
             if stop is None:
                 continue
@@ -143,7 +145,7 @@ class Plot(QWidget):
                     painter.drawLine(point - QPointF(4, 0), point + QPointF(4, 0))
         key = self.width() - 15
         for name, color, values in self.series:
-            pen = QPen(QColor(color), 2.2)
+            pen = QPen(tone(self, color), 2.2)
             key -= painter.fontMetrics().horizontalAdvance(name) + 36
             painter.setPen(pen)
             painter.drawLine(key, 15, key + 14, 15)
@@ -160,7 +162,7 @@ class Plot(QWidget):
                 if previous is not None:
                     painter.drawLine(previous, point)
                 if name != "回归线":
-                    painter.setBrush(QColor(color))
+                    painter.setBrush(tone(self, color))
                     painter.drawEllipse(point, 2.6, 2.6)
                 previous = point
 
@@ -174,7 +176,7 @@ class AxisPlot(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#101d1b"))
+        painter.fillRect(self.rect(), tone(self, "field"))
         side = min(self.width() - 70, self.height() - 73)
         left = (self.width() - side) / 2 + 10
         bottom = (self.height() + side) / 2 - 8
@@ -185,18 +187,20 @@ class AxisPlot(QWidget):
         center = Qt.AlignmentFlag.AlignCenter
         for i in range(6):
             value = i / 5
-            painter.setPen(QPen(QColor("#304c42"), 1))
+            painter.setPen(QPen(tone(self, "border"), 1))
             painter.drawLine(location(0, value), location(1, value))
             painter.drawLine(location(value, 0), location(value, 1))
-            painter.setPen(QColor("#bad3c9"))
+            painter.setPen(tone(self, "muted"))
             painter.drawText(QRectF(left - 34, bottom - side * value - 10, 30, 20), center, fmt(value))
             painter.drawText(QRectF(left + value * side - 14, bottom + 5, 28, 20), center, fmt(value))
         painter.drawText(QRectF(left, bottom + 22, side, 22), center, "短轴 / 中轴   S / I")
         painter.drawText(QRectF(left, bottom - side - 27, side, 22), center, "中轴 / 长轴   I / L")
         for row in self.records:
             radius = 3 + math.sqrt(row["fraction"]) * min(23, side / 13)
-            painter.setBrush(QColor(111, 228, 190, 155))
-            painter.setPen(QPen(QColor("#a9ffdf"), 1.2))
+            fill = tone(self, "accent")
+            fill.setAlpha(155)
+            painter.setBrush(fill)
+            painter.setPen(QPen(tone(self, "accent"), 1.2))
             painter.drawEllipse(location(row["s_i"], row["i_l"]), radius, radius)
 
 
@@ -204,10 +208,10 @@ def csd_plot(rows, metadata):
     def log_value(v):
         return math.log(v) if v is not None and v > 0 else None
 
-    series = [("CSD", "#7eeac5", [(r["midpoint_mm"], r["ln_population_density"]) for r in rows])]
+    series = [("CSD", "accent", [(r["midpoint_mm"], r["ln_population_density"]) for r in rows])]
     fit = metadata.get("fit")
     if fit:
-        series.append(("回归线", "#ffbb74", [(x, x * fit["slope"] + fit["intercept"]) for x in fit["size_range_mm"]]))
+        series.append(("回归线", "warning", [(x, x * fit["slope"] + fit["intercept"]) for x in fit["size_range_mm"]]))
     intervals = [(r["midpoint_mm"], log_value(r["lower95_per_mm4"]), log_value(r["upper95_per_mm4"]))
                  for r in rows if r["ln_population_density"] is not None]
     return Plot("三维长轴粒径  (mm)", "ln [粒数密度 (mm⁻⁴)]", rows[-1]["upper_mm"], series, intervals=intervals)
@@ -295,7 +299,9 @@ class ResultDialog(QDialog):
         for name, count in Counter(g.category for g in project.grains).items():
             item = QListWidgetItem(f"{name}   ·   {count:,}")
             item.setData(Qt.ItemDataRole.UserRole, name)
-            item.setForeground(QColor(colors[name]))
+            swatch = QPixmap(12, 12)
+            swatch.fill(colors[name])
+            item.setIcon(QIcon(swatch))
             item.setToolTip(item.text())
             item.setCheckState(Qt.CheckState.Checked if not options.categories or name in options.categories
                                else Qt.CheckState.Unchecked)
@@ -514,9 +520,9 @@ class ResultDialog(QDialog):
                 view.addWidget(caption(meta["csd_unavailable"], "attention"))
             return
         x = [(i + 0.5) / 25 for i in range(25)]
-        series = [("约束模型" if report["fixed"] else "最佳模型", "#ffbb74",
+        series = [("约束模型" if report["fixed"] else "最佳模型", "warning",
                    list(zip(x, report["applied"]["frequency"]))),
-                  ("样品", "#7eeac5", list(zip(x, report["observed"])))]
+                  ("样品", "accent", list(zip(x, report["observed"])))]
         layout.addWidget(Plot("截面宽 / 长", "相对频率  ·  25 档", 1, series, frequency=True), 1)
         layout.addWidget(caption("候选按累积分布差从小到大排序。双击一行可将该轴比填入左侧，重算后生效。"))
         candidates = report["candidates"]

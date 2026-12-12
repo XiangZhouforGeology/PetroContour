@@ -116,7 +116,8 @@ def main(argv=None):
             window.dirty = False
             from .guides import GuideDialog
             from PySide6.QtCore import Qt
-            from PySide6.QtWidgets import QMenuBar
+            from PySide6.QtGui import QPixmap
+            from PySide6.QtWidgets import QDoubleSpinBox, QMenuBar
 
             if not window.windowFlags() & Qt.WindowType.FramelessWindowHint or window.findChildren(QMenuBar):
                 return 12
@@ -130,6 +131,29 @@ def main(argv=None):
             if guide.diagram.topic != "review" or guide.diagram.after or guide.grab().isNull():
                 return 15
             guide.close()
+            window.target.lineEdit().clear_button.click()
+            if window.project.target or len(window.theme_button.items) < 4:
+                return 16
+            window.layer.group.button(2).click()
+            if window.canvas._layer != "mask":
+                return 17
+
+            def input_spacing():
+                dialog = app.activeModalWidget()
+                if dialog:
+                    field = dialog.findChild(QDoubleSpinBox)
+                    if field:
+                        field.setValue(0.5)
+                    dialog.accept()
+
+            QTimer.singleShot(0, input_spacing)
+            window.spacing_btn.click()
+            if window.project.calibration != Calibration(0.5, 0.5, "µm"):
+                return 18
+            for asset in ("chevron.svg", "up.svg", "checked.svg"):
+                if QPixmap(str(Path(__file__).with_name("assets") / asset)).isNull():
+                    return 19
+            window.dirty = False
         window.close()
         return 0
     if args.screenshot:

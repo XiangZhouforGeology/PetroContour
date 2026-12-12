@@ -342,42 +342,64 @@ def analyze(
     ), calibration)
 
 
-def _component_spans(mask: np.ndarray) -> list[tuple[int, list[tuple[int, int, int]]]]:
-    """Find four-connected components using horizontal spans."""
-    parents: list[int] = []
+def _completed_components(mask: np.ndarray, span_limit=None):
+    """Stream four-connected components once they leave the active scanline.
 
-    def find(label: int) -> int:
-        while label != parents[label]:
-            parents[label] = parents[parents[label]]
-            label = parents[label]
-        return label
-
-    spans = []
+    Merge only labels from the previous/current row. A finished region can be
+    size-filtered immediately without keeping the entire unfiltered run map.
+    """
     previous = []
+    active = {}
+    next_label = 0
     for y, row in enumerate(mask):
         padded = np.pad(row, (1, 1))
         boundaries = np.flatnonzero(padded[:-1] != padded[1:]).tolist()
         current = []
+        aliases = {}
+
+        def root(label):
+            while label in aliases:
+                label = aliases[label]
+            return label
+
         lower = 0
         for left, right in zip(boundaries[::2], boundaries[1::2]):
             while lower < len(previous) and previous[lower][1] <= left:
                 lower += 1
             overlap = lower
-            label = len(parents)
-            parents.append(label)
+            label = None
             while overlap < len(previous) and previous[overlap][0] < right:
-                old = find(previous[overlap][2])
-                new = find(label)
-                parents[max(old, new)] = min(old, new)
+                other = root(previous[overlap][2])
+                if label is None:
+                    label = other
+                elif label != other:
+                    if len(active[label]) < len(active[other]):
+                        label, other = other, label
+                    aliases[other] = label
+                    active[label].extend(active.pop(other))
                 overlap += 1
+            if label is None:
+                label = next_label
+                next_label += 1
+                active[label] = []
+            active[label].append((y, left, right))
             current.append((left, right, label))
-            spans.append((y, left, right, label))
-        previous = current
+        previous = [(left, right, root(label)) for left, right, label in current]
+        live = {label for _, _, label in previous}
+        for label in active.keys() - live:
+            yield active.pop(label)
+        if span_limit is not None and sum(map(len, active.values())) > span_limit:
+            raise ValueError("相连的分割区域过于复杂。请缩小分析区、调整阈值或增加去噪。")
+    yield from active.values()
 
-    grouped: dict[int, list[tuple[int, int, int]]] = {}
-    for y, left, right, label in spans:
-        grouped.setdefault(find(label), []).append((y, left, right))
-    return [(sum(right - left for _, left, right in shape), shape) for shape in grouped.values()]
+
+def _component_spans(mask: np.ndarray) -> list[tuple[int, list[tuple[int, int, int]]]]:
+    """Return components and their runs in reproducible raster order."""
+    components = []
+    for runs in _completed_components(mask):
+        runs.sort()
+        components.append((sum(right - left for _, left, right in runs), runs))
+    return sorted(components, key=lambda pair: pair[1][0])
 
 
 def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: float) -> Polygon:

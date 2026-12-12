@@ -20,11 +20,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from .theme import tone
+
 Point = tuple[float, float]
 Ring = tuple[Point, ...]
 
 _BACKGROUND = QColor("#121B23")
-_MINT = QColor("#65D7C0")
+_BLUE = QColor("#74bfff")
 _AMBER = QColor("#F2B96B")
 _CALIBRATION = QColor("#B9A6F7")
 _WHITE = QColor("#F3F5F7")
@@ -246,6 +248,7 @@ class AnnotationCanvas(QWidget):
 
     def set_layer(self, mode):
         self._layer = mode
+        self._refresh_cursor()
         self.update()
 
     def set_colors(self, colors):
@@ -396,7 +399,19 @@ class AnnotationCanvas(QWidget):
         path = grain.path
         if selected and self._edit is not None and self._edit[0] == grain.identifier:
             path = _path(tuple(self._edit[2]), grain.holes)
-        tint = self._colors.get(grain.identifier, _MINT if grain.confirmed else QColor("#C7ACFA"))
+        tint = self._colors.get(grain.identifier, _BLUE if grain.confirmed else QColor("#C7ACFA"))
+        # At overview scale a screen-width dashed stroke can be several
+        # times wider than a whole particle. Use the actual footprint until
+        # zoomed in. Selection and hit testing still use the original path.
+        if not selected and self._zoom < 0.25 and len(self._grains) > 500:
+            if self._layer == "mask" or self._show_fills:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(tint if self._layer == "mask" else _rgba(tint, 180))
+            else:
+                painter.setPen(self._outline(tint, 0.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            return
         if self._layer == "mask":
             painter.setPen(self._outline(_WHITE if selected else _BACKGROUND, 2 if selected else 0.7))
             painter.setBrush(tint.lighter(135) if selected else tint)
@@ -437,7 +452,7 @@ class AnnotationCanvas(QWidget):
         self._draw_point(painter, second, color, 4)
 
     def _paint_draft(self, painter: QPainter) -> None:
-        color = _AMBER if self._mode in {"roi", "review_hole"} else _MINT
+        color = _AMBER if self._mode in {"roi", "review_hole"} else _BLUE
         if self._mode in {"calibrate", "review_cut"}:
             color = _CALIBRATION if self._mode == "calibrate" else _AMBER
             if self._hover is not None:
@@ -460,11 +475,11 @@ class AnnotationCanvas(QWidget):
     def _paint_empty(self, painter: QPainter) -> None:
         mid = self._viewport_center()
         emblem = QRectF(mid.x() - 28, mid.y() - 87, 56, 56)
-        painter.setPen(QPen(QColor("#34515D"), 1))
-        painter.setBrush(QColor("#1C2B35"))
+        painter.setPen(QPen(tone(self, "edge"), 1))
+        painter.setBrush(tone(self, "soft"))
         painter.drawRoundedRect(emblem, 13, 13)
         x, y = mid.x(), mid.y() - 59
-        painter.setPen(QPen(_MINT, 1.6))
+        painter.setPen(QPen(tone(self, "accent"), 1.6))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(x - 13, y - 10, 26, 20), 4, 4)
         painter.drawEllipse(QPointF(x + 6, y - 4), 1.7, 1.7)
@@ -477,20 +492,20 @@ class AnnotationCanvas(QWidget):
         font.setPointSize(16)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(_WHITE)
+        painter.setPen(tone(self, "ink"))
         painter.drawText(QRectF(0, mid.y() - 20, self.width(), 34), Qt.AlignmentFlag.AlignCenter, "从岩相照片开始")
         font.setPointSize(10)
         font.setWeight(QFont.Weight.Normal)
         painter.setFont(font)
-        painter.setPen(QColor("#AAB8C0"))
+        painter.setPen(tone(self, "muted"))
         painter.drawText(QRectF(0, mid.y() + 16, self.width(), 24), Qt.AlignmentFlag.AlignCenter,
                          "拖入照片，在原图旁创建或继续工程")
 
         self._open_button = QRectF(mid.x() - 52, mid.y() + 57, 104, 34)
-        painter.setBrush(QColor("#4CBCAB") if self._open_button_pressed else _MINT)
+        painter.setBrush(tone(self, "pressed" if self._open_button_pressed else "action"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self._open_button, 6, 6)
-        painter.setPen(QColor("#102527"))
+        painter.setPen(tone(self, "on_action"))
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.drawText(self._open_button, Qt.AlignmentFlag.AlignCenter, "选择照片")
@@ -498,7 +513,7 @@ class AnnotationCanvas(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), _BACKGROUND)
+        painter.fillRect(self.rect(), _BACKGROUND if self._image is not None else tone(self, "field"))
         if self._image is None:
             self._paint_empty(painter)
             return
@@ -514,7 +529,7 @@ class AnnotationCanvas(QWidget):
             painter.fillRect(self._image_rect, QColor("#0a1013"))
         else:
             self._paint_image(painter, visible)
-        if self._layer == "original" and self._mode in {"select", "pan"}:
+        if self._layer == "original":
             painter.restore()
             return
         if getattr(self, "clip_to_roi", False) and not self._roi.isEmpty():
@@ -560,7 +575,7 @@ class AnnotationCanvas(QWidget):
             anchor = self._to_view(_xy(bounds.center()))
             self._chip(
                 painter, anchor + QPointF(6, 6), str(grain.identifier),
-                _MINT if grain.confirmed else QColor("#C7ACFA"), QColor("#172F35"),
+                _BLUE if grain.confirmed else QColor("#C7ACFA"), QColor("#172F35"),
             )
 
     def _refresh_cursor(self, view: QPointF | None = None) -> None:
@@ -570,7 +585,7 @@ class AnnotationCanvas(QWidget):
                       else Qt.CursorShape.ArrowCursor)
         elif self._pan_start is not None:
             cursor = Qt.CursorShape.ClosedHandCursor
-        elif self._mode == "pan" or self._space_down:
+        elif self._layer == "original" or self._mode == "pan" or self._space_down:
             cursor = Qt.CursorShape.OpenHandCursor
         elif self._mode == "select":
             cursor = (Qt.CursorShape.PointingHandCursor
@@ -632,11 +647,13 @@ class AnnotationCanvas(QWidget):
 
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         if button == Qt.MouseButton.MiddleButton or (
-            button == Qt.MouseButton.LeftButton and (self._mode == "pan" or self._space_down)
+            button == Qt.MouseButton.LeftButton and (self._layer == "original" or self._mode == "pan" or self._space_down)
         ):
             self._pan_start = view
             self._pan_offset = self._offset
             self._refresh_cursor()
+            return
+        if self._layer == "original":
             return
         if button == Qt.MouseButton.RightButton and self._draft:
             self._draft.pop()
@@ -714,7 +731,7 @@ class AnnotationCanvas(QWidget):
             self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if (event.button() == Qt.MouseButton.LeftButton and self._mode in self._POLYGON_MODES
+        if (self._layer != "original" and event.button() == Qt.MouseButton.LeftButton and self._mode in self._POLYGON_MODES
                 and len(self._draft) >= 2):
             if self._image is not None and self._image_rect.contains(self._to_scene(event.position())):
                 self._add_draft_point(_xy(self._to_scene(event.position())))
@@ -736,6 +753,9 @@ class AnnotationCanvas(QWidget):
         elif key == Qt.Key.Key_Escape:
             self.cancel_drawing()
             self.drawing_cancelled.emit()
+        elif self._layer == "original" and self._image is not None:
+            super().keyPressEvent(event)
+            return
         elif key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
             if self._image is None:
                 self.image_open_requested.emit()

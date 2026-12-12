@@ -3,7 +3,7 @@
 from dataclasses import replace
 from math import hypot
 
-from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QMenu, QSpinBox, QToolButton
+from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QLabel, QMenu, QSpinBox, QToolButton
 
 from .review_geometry import (
     add_hole, clip_polygon, merge_grains, pixel_area, remove_hole, simplify_polygon, split_grain,
@@ -23,7 +23,7 @@ def _distance(first, other):
 
 class ReviewEditMixin:
     def _build_review_edit(self, layout):
-        self.review_button = QToolButton(self)
+        self.review_button = QToolButton(self, objectName="moreTools")
         self.review_button.setText("复核操作")
         self.review_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.review_menu = QMenu(self.review_button)
@@ -105,7 +105,7 @@ class ReviewEditMixin:
         gap = QSpinBox(minimum=0, maximum=50, value=0)
         gap.setToolTip("允许填补的最多间隔像素。设为 0 时只合并接触或重叠的颗粒。")
         form.addRow("桥接上限（px）", gap)
-        form.addRow(f"合并后沿用 {grain.id} 的类别和编号")
+        form.addRow(QLabel(f"合并后沿用 {grain.id} 的类别和编号"))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             partner = next(g for g in self.project.grains if g.id == targets.currentData())
             self._apply_review_merge(grain, partner, max_gap=gap.value())

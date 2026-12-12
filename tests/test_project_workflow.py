@@ -288,3 +288,70 @@ def test_auto_is_not_limited_to_preview_candidates():
             image.paste(255, (x, y, x + 10, y + 10))
     outlines, _ = segment_photo(image, None)
     assert len(outlines) == 64
+
+
+def test_streamed_components_match_four_connected_pixel_flood_fill():
+    from petrocontour.core import _component_spans
+
+    rng = np.random.default_rng(29569)
+    for density in (0.0, 0.1, 0.4, 0.6, 0.8, 1.0):
+        pixels = rng.random((61, 117)) < density
+        expected = []
+        remaining = set(zip(*np.nonzero(pixels)))
+        while remaining:
+            stack = [remaining.pop()]
+            region = set()
+            while stack:
+                y, x = stack.pop()
+                region.add((y, x))
+                for point in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                    if point in remaining:
+                        stack.append(point)
+                        remaining.remove(point)
+            expected.append(region)
+        expected.sort(key=min)
+        actual = _component_spans(pixels)
+        assert [count for count, runs in actual] == list(map(len, expected))
+        for region, (_, runs) in zip(expected, actual):
+            assert runs == sorted(runs)
+            assert region == {(y, x) for y, left, right in runs for x in range(left, right)}
+
+
+def test_auto_capacity_cutoff_keeps_ties_together_and_report_replays(tmp_path, monkeypatch):
+    from petrocontour import segmentation
+
+    image = Image.new("L", (60, 42))
+    for x, y, size in [(2, 3, 8), (15, 3, 5), (31, 3, 5), (3, 22, 12)]:
+        image.paste(220, (x, y, x + size, y + size))
+    config = SegmentationConfig("bright", 100, 20, max_grains=3)
+    monkeypatch.setattr(segmentation, "automatic_config", lambda *_: config)
+    outlines, settings = segment_photo(image, None)
+    assert len(outlines) == 2
+    assert [pixel_area(poly, *image.size) for _, poly in outlines] == [64, 144]
+    assert settings["excluded_by_capacity"] == 2 and settings["initial_min_area_px"] == 20
+    assert settings["min_area_px"] == 26
+    photo = tmp_path / "dense.png"
+    image.save(photo)
+    p = apply_segmentation(Project(photo, image_size=image.size), outlines, settings)
+    save_project(photo.with_suffix(".pcproj"), p)
+    restored = load_project(photo.with_suffix(".pcproj"))
+    result = compute_results(restored, image.size)
+    assert "20 调至 26" in result.metadata["warnings"][0]
+    assert result.metadata["input"]["segmentation"] == settings
+    assert segment_photo(image, None, replace(config, min_area_px=26))[0] == outlines
+    with pytest.raises(ValueError, match="未更改手动参数"):
+        segment_photo(image, None, config)
+
+
+def test_manual_area_is_applied_before_aggregate_span_limit():
+    image = Image.new("L", (48, 300))
+    for y in range(1, 230, 3):
+        image.putpixel((10, y), 225)
+    image.paste(225, (18, 249, 28, 265))
+    config = SegmentationConfig("bright", 128, 20, max_spans=20)
+    outlines, info = segment_photo(image, None, config)
+    assert info["raw_spans"] > config.max_spans and len(outlines) == 1
+    assert info["min_area_px"] == 20 and "excluded_by_capacity" not in info
+    assert pixel_area(outlines[0][1], *image.size) == 160
+    with pytest.raises(ValueError, match="相连"):
+        segment_photo(image, None, replace(config, max_spans=4))

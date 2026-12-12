@@ -97,6 +97,7 @@ def _score(image: Image.Image, method: str) -> Image.Image:
 
 def _threshold_roi(
     image: Image.Image, x: int, y: int, allowed: np.ndarray, config: SegmentationConfig,
+    *, streaming: bool = False,
 ) -> int:
     """Threshold in strips to avoid allocating a full-resolution RGB copy."""
     height, width = allowed.shape
@@ -118,7 +119,7 @@ def _threshold_roi(
         part &= pixels <= config.threshold if config.method == "dark" else pixels >= config.threshold
         spans += int(np.count_nonzero(part[:, 0]))
         spans += int(np.count_nonzero(part[:, 1:] & ~part[:, :-1]))
-        if spans > config.max_spans:
+        if not streaming and spans > config.max_spans:
             raise SegmentationLimitError(
                 f"The threshold mask exceeded {config.max_spans:,} foreground spans. "
                 "Adjust the threshold, median filter or analysis region, or change the explicit limit.",
