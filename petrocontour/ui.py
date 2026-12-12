@@ -19,8 +19,9 @@ from .analysis_session import measure
 from .project_output import colors_for, open_photo_project
 from .workbench import WorkbenchMixin
 from .minerals import mineral_picker
+from .mineral_notes import OBSERVATION_NOTES
 from .guides import form_dialog, guide_button, show_guide
-from .window_frame import WindowBar
+from .window_frame import SurfaceDialog, WindowBar
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
@@ -30,7 +31,7 @@ from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
 from .theme import current_theme, remember_theme, stylesheet, tone
-from .controls import BrandMark, FileLabel, LayerSwitch, ThemeButton, info_row
+from .controls import BrandMark, FileLabel, ImageToolbar, ThemeButton, WithHelp
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -265,11 +266,11 @@ class MainWindow(
         self.specimen = QLineEdit(placeholderText="样品编号")
         self.target = mineral_picker()
         self.illumination = QComboBox()
-        self.illumination.addItems(["观测方式未注明", "单偏光（PPL）", "正交偏光（XPL）", "反射光", "背散射电子（BSE）", "其他"])
+        self.illumination.addItems(list(OBSERVATION_NOTES))
         layout.addWidget(self.specimen)
-        layout.addLayout(info_row(self, self.target, "target"))
+        layout.addWidget(WithHelp(self, self.target, "target"))
         self.illumination.setAccessibleName("观测方式")
-        layout.addLayout(info_row(self, self.illumination, "illumination"))
+        layout.addWidget(WithHelp(self, self.illumination, "illumination"))
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.currentTextChanged.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
@@ -282,7 +283,7 @@ class MainWindow(
             self.tool_group.addButton(widget)
         self.spacing_btn = button("已知每像素长度…", self.device_calibration, tip="有仪器标定值时输入实际长度，无需在图中画线")
         layout.addWidget(self.tools["calibrate"])
-        layout.addLayout(info_row(self, self.spacing_btn, "spacing"))
+        layout.addWidget(WithHelp(self, self.spacing_btn, "spacing"))
         layout.addWidget(self.tools["roi"])
         layout.addWidget(frame("rule"))
         layout.addLayout(self._section("02   分割", "segment"))
@@ -291,12 +292,12 @@ class MainWindow(
         self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
         self.gray_sampling_btn = button("点取多组灰度…", self.open_gray_sampling)
         self.mask_btn = button("导入类别或元素掩膜…", self._import_masks)
-        layout.addLayout(info_row(self, self.auto_btn, "automatic"))
+        layout.addWidget(WithHelp(self, self.auto_btn, "automatic"))
         self.segment_note = label("", "attention", True)
         layout.addWidget(self.segment_note)
         layout.addWidget(self.suggest_btn)
         layout.addWidget(self.gray_sampling_btn)
-        layout.addLayout(info_row(self, self.mask_btn, "mask"))
+        layout.addWidget(WithHelp(self, self.mask_btn, "mask"))
         layout.addWidget(frame("rule"))
         layout.addLayout(self._section("03   复核与修订", "review"))
         for mode in ("select", "grain"):
@@ -325,36 +326,13 @@ class MainWindow(
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
-        bar = frame("canvasBar")
-        controls = QVBoxLayout(bar)
-        controls.setContentsMargins(10, 9, 10, 8)
-        controls.setSpacing(6)
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
-        controls.addLayout(toolbar)
         self.canvas = AnnotationCanvas()
-        self.layer = LayerSwitch()
+        self.image_bar = ImageToolbar(self.canvas, self.tools["pan"])
+        self.layer = self.image_bar.layer
+        self.image_title = self.image_bar.title
+        self.zoom_label = self.image_bar.zoom
         self.layer.currentIndexChanged.connect(self._switch_layer)
-        toolbar.addWidget(self.layer)
-        toolbar.addStretch(1)
-        pan = self.tools["pan"]
-        pan.setObjectName("pan")
-        toolbar.addWidget(pan)
-        view = QHBoxLayout()
-        view.setSpacing(5)
-        controls.addLayout(view)
-        self.image_title = FileLabel("图像视野", objectName="fileTitle")
-        self.image_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.image_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        view.addWidget(self.image_title, 1)
-        self.zoom_label = label("—", "subtle")
-        view.addWidget(self.zoom_label)
-        for text, slot, tip in [
-            ("−", self.canvas.zoom_out, "缩小"), ("＋", self.canvas.zoom_in, "放大"),
-            ("适合", self.canvas.fit_image, "适合窗口"), ("1:1", self.canvas.original_size, "原始像素尺寸"),
-        ]:
-            view.addWidget(button(text, slot, "zoom", tip))
-        layout.addWidget(bar)
+        layout.addWidget(self.image_bar)
         layout.addWidget(self.canvas, 1)
         canvas_footer = frame("canvasFooter")
         footer = QHBoxLayout(canvas_footer)
@@ -370,7 +348,6 @@ class MainWindow(
         footer.addWidget(self.show_labels)
         layout.addWidget(canvas_footer)
         self.show_labels.toggled.connect(self.canvas.set_show_labels)
-        self.canvas.zoom_changed.connect(lambda v: self.zoom_label.setText(f"{v:.0%}"))
         self.canvas.cursor_changed.connect(self._cursor)
         self.canvas.image_open_requested.connect(self.choose_image)
         self.canvas.image_file_dropped.connect(lambda path: self._open_photo(Path(path)))
@@ -503,6 +480,8 @@ class MainWindow(
         self.grain_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.grain_table.setAlternatingRowColors(True)
         self.grain_table.itemSelectionChanged.connect(self._table_selection)
+        self.grain_table.cellClicked.connect(self._fit_table_selection)
+        self.grain_table.setToolTip("选择行可居中查看颗粒。按住 Ctrl 或 Shift 多选，可同时查看选区。")
         self.grain_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.grain_table.setMinimumHeight(150)
         self._build_review_controls(layout, display, STATUSES)
@@ -800,6 +779,7 @@ class MainWindow(
             name = "橄榄玄武岩薄片 · XPL" if project.image_path == ASSETS / "demo-thin-section.jpg" else project.image_path.name
             self.image_title.setText(name)
             self.image_title.setToolTip(str(project.image_path))
+            self.image_bar.setToolTip(str(project.image_path))
             self.image_info.setText(f"{self.photo.width} × {self.photo.height} px")
         for widget in [
             *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.save_as_action, self.export_action,
@@ -1132,8 +1112,26 @@ class MainWindow(
         self.selection = self._review_focus_id()
         self.canvas.set_selected(self.selection)
         self._refresh_details()
+        self._fit_table_selection()
+        if self.selection:
+            QTimer.singleShot(0, self._reveal_table_selection)
+
+    def _reveal_table_selection(self):
+        # The pinned details can grow after a selection and move the last visible row.
+        row = self._review_rows_by_id.get(self.selection)
+        if row is None:
+            return
+        table = self.grain_table
+        item = table.item(row, 0)
+        table.scrollToItem(item)
+        box = table.visualItemRect(item)
+        center = table.viewport().mapTo(self.inspector.widget(), box.center())
+        self.inspector.ensureVisible(center.x(), center.y(), 0, box.height() // 2 + 4)
+
+    def _fit_table_selection(self):
         if self.selection:
             self._show_annotations()
+            self.canvas.fit_grains(self._selected_review_ids())
 
     def _refresh_details(self):
         grain = self._review_grain()
@@ -1218,7 +1216,7 @@ class MainWindow(
         return target
 
     def about(self):
-        dialog = QDialog(self, objectName="softwareInfo")
+        dialog = SurfaceDialog(self, objectName="softwareInfo")
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setWindowTitle("关于 PetroContour")
         dialog.setFixedWidth(420)

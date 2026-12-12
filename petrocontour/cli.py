@@ -105,6 +105,10 @@ def main(argv=None):
             if viewer.particles.model().rowCount() != 2 or analysis.metadata.get("included_count") != 2:
                 return 8
             viewer.close()
+            window.grain_table.selectRow(1)
+            position = window.canvas.view_position()
+            if not position or position.zoom <= 1 or window.selection != auto.grains[1].id:
+                return 21
             folder = save_results(analysis, photo.image)
             saved = load_project(folder / "project.pcproj")
             if saved != auto:
@@ -117,7 +121,8 @@ def main(argv=None):
             from .guides import GuideDialog
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QPixmap
-            from PySide6.QtWidgets import QDoubleSpinBox, QMenuBar
+            from PySide6.QtWidgets import QAbstractButton, QDoubleSpinBox, QMenuBar
+            from .controls import FieldHelp
 
             if not window.windowFlags() & Qt.WindowType.FramelessWindowHint or window.findChildren(QMenuBar):
                 return 12
@@ -131,6 +136,13 @@ def main(argv=None):
             if guide.diagram.topic != "review" or guide.diagram.after or guide.grab().isNull():
                 return 15
             guide.close()
+            window.findChild(QAbstractButton, "info_target").click()
+            app.processEvents()
+            help_dialog = app.activeModalWidget()
+            if (not isinstance(help_dialog, FieldHelp) or help_dialog.browser.currentText() != "单斜辉石"
+                    or help_dialog.browser.count() < 33):
+                return 20
+            help_dialog.reject()
             window.target.lineEdit().clear_button.click()
             if window.project.target or len(window.theme_button.items) < 4:
                 return 16

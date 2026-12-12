@@ -4,14 +4,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QCompleter, QLineEdit, QSizePolicy
 
 from .controls import GlyphButton
+from .mineral_notes import MINERAL_NOTES
 
 
-MINERALS = (
-    "斜长石", "钾长石", "碱性长石", "石英", "橄榄石", "单斜辉石", "斜方辉石", "普通辉石",
-    "透辉石", "角闪石", "普通角闪石", "黑云母", "白云母", "霞石", "白榴石", "石榴子石",
-    "绿帘石", "绿泥石", "蛇纹石", "方解石", "白云石", "磷灰石", "锆石", "榍石",
-    "磁铁矿", "钛铁矿", "赤铁矿", "黄铁矿", "铬铁矿", "尖晶石", "金红石", "独居石",
-)
+MINERALS = tuple(MINERAL_NOTES)
 
 
 class _MineralEdit(QLineEdit):

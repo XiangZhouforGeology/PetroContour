@@ -257,10 +257,17 @@ class ReviewQueueMixin:
         self.review_progress.setFormat("已确认 %v / %m" if total else "暂无颗粒")
         self.review_counts.setText(f"可见 {len(self._review_rows_by_id)} / {total} · 待复核 {total - confirmed}")
 
+    def _select_pending_row(self, grain_id):
+        # Route navigation through the same selection signal as a mouse or arrow key.
+        row = self._review_rows_by_id[grain_id]
+        flags = QItemSelectionModel.SelectionFlag
+        self.grain_table.setCurrentCell(row, 0, flags.ClearAndSelect | flags.Rows)
+        self.grain_table.scrollToItem(self.grain_table.item(row, 0))
+
     def _navigate_pending(self, direction):
         grain_id = self._pending_neighbour(self.selection, direction)
         if grain_id is not None:
-            self._select(grain_id)
+            self._select_pending_row(grain_id)
 
     def _confirm_and_advance(self):
         current = self.selection
@@ -273,7 +280,7 @@ class ReviewQueueMixin:
         self.update_timer.stop()
         self.recalculate()
         if following != current and following in self._review_pending_ids:
-            self._select(following)
+            self._select_pending_row(following)
             self.notice(f"{current} 已确认，已切换到 {following}。")
         else:
             self.notice(f"{current} 已确认，当前列表没有更多待复核颗粒。")

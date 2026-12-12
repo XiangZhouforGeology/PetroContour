@@ -12,7 +12,7 @@ from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
+    QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
     QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .canvas import AnnotationCanvas, _path
 from .gray_sampling import open_gray, read_gray, recognize_grays
 from .guides import dialog_bar
+from .window_frame import SurfaceDialog
 from .project_output import PALETTE
 
 _MAX_SAMPLES = 64
@@ -205,7 +206,7 @@ class _Worker(QThread):
             self.ready.emit(self.revision, result)
 
 
-class GraySamplingDialog(QDialog):
+class GraySamplingDialog(SurfaceDialog):
     def __init__(self, photo, roi=None, parent=None, *, apply=None):
         super().__init__(parent)
         self.setWindowTitle("灰度取样识别")

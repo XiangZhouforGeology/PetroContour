@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .window_frame import WindowBar
+from .window_frame import SurfaceDialog, WindowBar
 
 
 # Each example pairs an editable-workflow question with two views of the same schematic.
@@ -170,7 +170,7 @@ class ExampleDiagram(QWidget):
         p.end()
 
 
-class GuideDialog(QDialog):
+class GuideDialog(SurfaceDialog):
     def __init__(self, parent, topic="scale"):
         super().__init__(parent)
         self.setWindowTitle("操作示例 · PetroContour")
@@ -296,7 +296,7 @@ def dialog_bar(dialog, title, topic):
 
 
 def form_dialog(parent, title, topic="review", accept="应用"):
-    dialog = QDialog(parent)
+    dialog = SurfaceDialog(parent)
     dialog.setWindowTitle(title)
     dialog.setMinimumWidth(405)
     layout = QVBoxLayout(dialog)

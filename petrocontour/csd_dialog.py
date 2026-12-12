@@ -9,11 +9,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QLocale, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QDoubleValidator
-from .guides import dialog_bar
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
+
+from .guides import dialog_bar
+from .window_frame import SurfaceDialog
 
 
 _KINDS = (
@@ -129,7 +131,7 @@ def _series(field, label, separators):
         raise ValueError(f"{label}需要一组有效数字。") from error
 
 
-class CsdDialog(QDialog):
+class CsdDialog(SurfaceDialog):
     def __init__(self, parent=None, source=None):
         super().__init__(parent)
         self.setWindowTitle("独立文件分析")
@@ -460,7 +462,7 @@ class CsdDialog(QDialog):
         with self.result_paths["table"].open(encoding="utf-8-sig", newline="") as stream:
             rows = [{k: v if k == "status" else (float(v) if v else None) for k, v in row.items()}
                     for row in csv.DictReader(stream)]
-        dialog = QDialog(self)
+        dialog = SurfaceDialog(self)
         dialog.setWindowTitle("晶体粒度分布  ·  " + meta["name"])
         dialog.resize(980, 650)
         tabs = QTabWidget()

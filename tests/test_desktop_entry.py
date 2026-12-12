@@ -385,3 +385,99 @@ def test_themes_persist_across_examples_and_about_contact_is_clickable(desk):
     assert any("mailto:zhouxiang@cug.edu.cn" in line.text() and line.openExternalLinks() for line in labels)
     dialog.reject()
     assert not w.dirty
+
+
+@pytest.mark.parametrize("width", [1050, 1150, 1260, 1450])
+def test_single_row_image_toolbar_and_embedded_help_hit_targets(desk, width):
+    w, photo = desk
+    assert w._open_photo(photo)
+    w.target.setCurrentText("普通辉石")
+    w.resize(width, 700)
+    QApplication.processEvents()
+    bar = w.image_bar
+    items = [bar.layer, bar.title, bar.pan, bar.buttons[0], bar.zoom, *bar.buttons[1:]]
+    assert all(not item.width() or bar.rect().contains(item.geometry()) for item in items)
+    assert all(a.geometry().right() < b.geometry().left() for a, b in zip(items, items[1:]))
+    for button in [*w.layer.group.buttons(), *bar.buttons, bar.pan]:
+        assert button.width() >= button.fontMetrics().horizontalAdvance(button.text())
+        assert abs(button.mapTo(bar, button.rect().center()).y() - bar.rect().center().y()) <= 2
+    for key, field in [("target", w.target), ("illumination", w.illumination), ("automatic", w.auto_btn),
+                       ("spacing", w.spacing_btn), ("mask", w.mask_btn)]:
+        info = w.findChild(QAbstractButton, "info_" + key)
+        assert info.parentWidget() is field.parentWidget()
+        assert field.geometry().contains(info.geometry())
+        assert w.childAt(info.mapTo(w, info.rect().center())) is info
+    info = w.findChild(QAbstractButton, "info_target")
+    clear = w.target.lineEdit().clear_button
+    assert clear.mapTo(w, QPoint(clear.width(), 0)).x() < info.mapTo(w, QPoint()).x()
+    assert info.geometry().right() < w.target.width() - 18
+
+
+def test_browse_all_minerals_and_observations_without_editing_desk(desk):
+    from petrocontour.controls import FieldHelp
+    from petrocontour.mineral_notes import MINERAL_NOTES, OBSERVATION_NOTES
+
+    w, photo = desk
+    assert w._open_photo(photo)
+    w.target.setCurrentText("普通辉石")
+    w.illumination.setCurrentText("背散射电子（BSE）")
+    assert w.save_current()
+    assert len(MINERAL_NOTES) == 32 and len(OBSERVATION_NOTES) == 6
+    for key, control, entries in (("target", w.target, MINERAL_NOTES),
+                                  ("illumination", w.illumination, OBSERVATION_NOTES)):
+        assert tuple(control.itemText(i) for i in range(control.count())) == tuple(entries)
+        trigger = w.findChild(QAbstractButton, "info_" + key)
+        QTest.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, FieldHelp) and dialog.browser.currentText() == control.currentText()
+        assert not control.view().isVisible()
+        texts = set()
+        for name, entry in entries.items():
+            dialog.browser.setCurrentText(name)
+            QApplication.processEvents()
+            assert dialog.subtitle.text() == entry.subtitle and dialog.note.text() == entry.note
+            assert tuple((title.text(), body.text()) for title, body in dialog.sections) == entry.sections
+            assert dialog.height() <= 570
+            for _, paragraph in dialog.sections:
+                assert paragraph.height() >= paragraph.heightForWidth(paragraph.width()) - 2
+            texts.add(dialog.sections[-1][1].text())
+        assert len(texts) == len(entries)
+        dialog.reject()
+        QApplication.processEvents()
+    assert not w.dirty and w.project == load_project(w.project_path)
+
+
+def test_custom_mineral_and_preimport_help_are_safe(desk):
+    w, photo = desk
+    assert not w.auto_btn.isEnabled()
+    w.findChild(QAbstractButton, "info_automatic").click()
+    assert QApplication.activeModalWidget().windowTitle() == "一键分割并计算"
+    QApplication.activeModalWidget().reject()
+    assert w._open_photo(photo)
+    w.target.setCurrentText("Fe 富集区")
+    w.findChild(QAbstractButton, "info_target").click()
+    dialog = QApplication.activeModalWidget()
+    assert dialog.browser.currentIndex() == 0
+    assert any("Fe 富集区" in label.text() for label in dialog.findChildren(QLabel))
+    dialog.reject()
+    assert w.project.target == "Fe 富集区" and not w.project.grains
+
+
+def test_rounded_workspace_and_popups_have_opaque_content_and_square_maximized_frame(desk):
+    w, _ = desk
+
+    def alpha(widget, x, y):
+        image = widget.grab().toImage()
+        return image.pixelColor(x, y).alpha()
+
+    assert alpha(w, 0, 0) == 0 and alpha(w, 20, 10) == 255
+    w.showMaximized()
+    QApplication.processEvents()
+    assert alpha(w, 0, 0) == 255
+    w.showNormal()
+    QApplication.processEvents()
+    assert alpha(w, 0, 0) == 0
+    w.findChild(QAbstractButton, "info_illumination").click()
+    dialog = QApplication.activeModalWidget()
+    assert alpha(dialog, 0, 0) == 0 and alpha(dialog, 10, 35) == 255
+    dialog.reject()

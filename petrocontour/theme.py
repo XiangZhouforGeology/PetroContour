@@ -50,7 +50,10 @@ def stylesheet(key):
 
 _STYLE = Template("""
 * { font-family: "Microsoft YaHei UI", "Segoe UI"; color: $ink; font-size: 12px; }
-QMainWindow, QWidget#workspace, QDialog { background: $bg; }
+QMainWindow { background: transparent; }
+QWidget#workspace, QDialog { background: $bg; }
+QWidget#workspace[roundedWindow="true"] { border-radius: 14px; }
+QFrame#header[roundedWindow="true"] { border-top-left-radius: 14px; border-top-right-radius: 14px; }
 QMenu { background: $panel; border: 1px solid $edge; padding: 5px; }
 QMenu::item { padding: 7px 24px; border-radius: 4px; }
 QMenu::item:selected { background: $soft; color: $accent; }
@@ -59,6 +62,7 @@ QMenu::separator { height: 1px; background: $border; margin: 4px 5px; }
 QFrame#header { background: $panel; border-bottom: 1px solid $border; }
 QFrame#dialogBar { background: transparent; }
 QDialog { border: 1px solid $edge; }
+SurfaceDialog { background: transparent; border: none; }
 QFrame#rail, QFrame#inspector, QFrame#canvasShell {
   background: $panel; border: 1px solid $border; border-radius: 10px; }
 QFrame#canvasBar { background: $panel; border-bottom: 1px solid $border;
@@ -70,6 +74,7 @@ QFrame#rule { background: $border; min-height: 1px; max-height: 1px; margin: 3px
 QLabel#brand { font-family: "Segoe UI"; font-size: 20px; font-weight: 700; }
 QLabel#document { color: $muted; }
 QLabel#welcome { font-size: 13px; }
+QLabel#helpSubtitle { color: $accent; font-size: 13px; padding: 2px 0; font-weight: 600; }
 QLabel#instruction { font-size: 14px; }
 QLabel#stepNumber { background: $hover; color: $accent; font-size: 13px; border-radius: 11px; }
 QLabel#guideNote { background: $soft; color: $accent; border-radius: 6px; padding: 10px; font-size: 13px; }
@@ -104,12 +109,13 @@ QPushButton#guideToggle { min-height: 22px; padding: 3px 10px; }
 QToolButton#moreTools, QToolButton#themes { padding-right: 19px; }
 QToolButton#moreTools::menu-indicator, QToolButton#themes::menu-indicator { subcontrol-position: center right; right: 5px; }
 QFrame#layers { background: $field; border: 1px solid $border; border-radius: 7px; }
-QPushButton#layer { background: transparent; border: none; min-height: 22px; padding: 3px 10px; border-radius: 5px; }
+QPushButton#layer { background: transparent; border: none; min-height: 22px; padding: 3px 3px; border-radius: 5px; }
 QPushButton#layer:hover { background: $hover; }
 QPushButton#layer:checked { background: $action; color: $on_action; font-weight: 700; }
 QPushButton#layer:disabled { color: $muted; background: transparent; }
-QPushButton#zoom { min-height: 20px; padding: 2px 7px; border-color: $border; }
-QPushButton#pan { min-height: 24px; padding: 4px 10px; }
+QPushButton#zoom { min-height: 24px; padding: 4px 1px; border-color: $border; }
+QLabel#zoomValue { color: $muted; font-size: 11px; }
+QPushButton#pan { min-height: 24px; padding: 4px 2px; }
 QPushButton#pan:checked { color: $accent; background: $soft; border-color: $accent; }
 QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit {
   background: $field; color: $ink; selection-background-color: $action; selection-color: $on_action;
@@ -122,6 +128,8 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-butto
 QDoubleSpinBox::down-button:hover { background: $hover; }
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("$assets/up.svg"); width: 10px; height: 7px; }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("$assets/chevron.svg"); width: 10px; height: 7px; }
+QPushButton[inlineHelp="true"] { padding-left: 28px; padding-right: 28px; }
+QComboBox[inlineHelp="true"] { padding-right: 33px; }
 QComboBox::drop-down { width: 18px; border: none; background: transparent; }
 QComboBox::down-arrow { image: url("$assets/chevron.svg"); width: 12px; height: 8px; }
 QComboBox#mineralPicker QLineEdit { border: none; background: transparent; padding: 0; min-height: 0; }
@@ -150,7 +158,7 @@ QListWidget#lessons::item:selected { background: $soft; color: $accent; border-l
 QTableView { background: $panel; alternate-background-color: $field; border: 1px solid $border;
   border-radius: 5px; gridline-color: $border; outline: 0; }
 QTableView::item { padding: 3px 5px; }
-QTableView::item:selected { background: $soft; color: $accent; }
+QTableView::item:selected { background: $hover; color: $accent; font-weight: 700; }
 QScrollBar:horizontal { background: $field; height: 12px; margin: 0; }
 QScrollBar::handle:horizontal { background: $track; min-width: 24px; border-radius: 4px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }

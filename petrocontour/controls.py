@@ -3,16 +3,19 @@
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QActionGroup, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
-    QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget,
+    QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout,
+    QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .mineral_notes import MINERAL_NOTES, OBSERVATION_NOTES, Entry
 from .theme import THEMES, tone
-from .window_frame import WindowBar
+from .window_frame import SurfaceDialog, WindowBar
 
 
 class FileLabel(QLabel):
     def paintEvent(self, event):
+        if self.width() < 36:
+            return
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, self.width())
         p = QPainter(self)
         p.setPen(tone(self, "ink" if self.objectName() == "fileTitle" else "muted"))
@@ -45,6 +48,7 @@ class GlyphButton(QAbstractButton):
     def __init__(self, title, parent=None, *, clear=False):
         super().__init__(parent)
         self.clear = clear
+        self.on_primary = False
         self.setFixedSize(22, 22)
         self.setAccessibleName(title)
         self.setToolTip(title)
@@ -60,7 +64,10 @@ class GlyphButton(QAbstractButton):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(tone(self, "hover"))
             p.drawEllipse(QPointF(), 8.5, 8.5)
-        p.setPen(QPen(tone(self, "accent" if active or not self.clear else "muted"),
+        role = "accent" if active or not self.clear else "muted"
+        if self.on_primary and not active and self.parentWidget().field.isEnabled():
+            role = "on_action"
+        p.setPen(QPen(tone(self, role),
                       1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         if self.clear:
             p.drawLine(-4, -4, 4, 4)
@@ -103,6 +110,67 @@ class LayerSwitch(QFrame):
         self.group.button(index).setChecked(True)
 
 
+class ImageToolbar(QFrame):
+    """Keep layer selection and viewport controls on a single responsive line."""
+
+    def __init__(self, canvas, pan):
+        super().__init__(objectName="canvasBar")
+        self.setMinimumWidth(374)
+        self.setFixedHeight(54)
+        self.row = QHBoxLayout(self)
+        self.row.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.layer = LayerSwitch()
+        self.row.addWidget(self.layer)
+        self.title = FileLabel("图像视野", objectName="fileTitle")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.row.addWidget(self.title, 1)
+        self.pan = pan
+        self.pan.setObjectName("pan")
+        self.pan.setAccessibleName("平移视野")
+        self.pan.setToolTip("平移视野 · H。按住空格可临时平移。")
+        self.row.addWidget(pan)
+        self.zoom = QLabel("—", objectName="zoomValue")
+        self.zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.zoom.setAccessibleName("当前缩放比例")
+        canvas.zoom_changed.connect(lambda value: self.zoom.setText(f"{value:.0%}"))
+        self.buttons = []
+        for text, slot, tip in (
+            ("−", canvas.zoom_out, "缩小"), ("＋", canvas.zoom_in, "放大"),
+            ("适合", canvas.fit_image, "适合窗口"), ("1:1", canvas.original_size, "原始像素尺寸"),
+        ):
+            action = QPushButton(text, objectName="zoom")
+            action.setToolTip(tip)
+            action.setAccessibleName(tip)
+            action.clicked.connect(slot)
+            self.buttons.append(action)
+            self.row.addWidget(action)
+            if len(self.buttons) == 1:
+                self.row.addWidget(self.zoom)
+        self._compact = None
+        self._arrange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _arrange(self):
+        compact = self.width() < 625
+        if compact == self._compact:
+            return
+        self._compact = compact
+        gap, margin = (2, 4) if compact else (6, 10)
+        self.row.setSpacing(gap)
+        self.row.setContentsMargins(margin, 6, margin, 6)
+        self.layer.setFixedWidth(140 if compact else 190)
+        self.pan.setText("平移" if compact else "平移视野  H")
+        self.pan.setFixedWidth(36 if compact else 94)
+        self.zoom.setFixedWidth(max(37 if compact else 43, self.zoom.fontMetrics().horizontalAdvance('2400%')))
+        widths = (22, 22, 32, 40) if compact else (30, 30, 46, 40)
+        for action, width in zip(self.buttons, widths):
+            action.setFixedWidth(width)
+
+
 class ThemeButton(QToolButton):
     chosen = Signal(str)
 
@@ -136,11 +204,6 @@ HELP = {
         ("如果研究的是元素", "例如研究 Fe 富集区，可以自填“Fe 富集区”。已有与原图对齐的二值图时，点“导入类别或元素掩膜”，零值为背景。"),
         ("怎样让结果只统计某一类？", "目标名称只写入工程和结果说明。分割后选颗粒，在右侧“设置类别”，再在“查看结果”中勾选所需类别。"),
     ), "灰度相近或同一元素富集的区域可能属于不同矿物。请结合观测资料复核。"),
-    "illumination": ("观测方式", (
-        ("单偏光（PPL）", "只有起偏镜时选这一项。可观察矿物颜色、突起、解理等特征。"),
-        ("正交偏光（XPL）", "起偏镜和检偏镜正交时选这一项。可观察干涉色、消光、双晶等特征。"),
-        ("反射光 / 背散射电子（BSE）", "反射光显微照片选“反射光”。扫描电镜背散射图选“背散射电子”，可用多组灰度取样。"),
-    ), "以拍摄记录为准。无法确认时保留“观测方式未注明”。此项不会改变分割算法或重设标尺。"),
     "spacing": ("每像素长度", (
         ("已有仪器标定", "输入图像中 1 个像素对应的实际长度。例如 200 px 对应 100 µm，填写 0.5，单位选 µm。"),
         ("像素宽高不同", "取消“横纵比例相同”，按同一单位分别填写横向和纵向数值。"),
@@ -159,35 +222,107 @@ HELP = {
 }
 
 
-def info_row(owner, field, key):
-    title, sections, note = HELP[key]
+class FieldHelp(SurfaceDialog):
+    """Read-only browsing has a separate selector and never emits project edits."""
 
-    def show():
-        dialog = QDialog(owner, objectName="fieldHelp")
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(title)
-        dialog.setFixedWidth(430)
-        layout = QVBoxLayout(dialog)
+    def __init__(self, owner, key, value):
+        super().__init__(owner, objectName="fieldHelp")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        mineral = key == "target"
+        observation = key == "illumination"
+        title = "观测方式" if observation else HELP[key][0]
+        self.setWindowTitle(title)
+        self.setFixedWidth(470 if mineral or observation else 430)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 12, 18, 16)
         layout.setSpacing(7)
-        bar = WindowBar(dialog, resizable=False)
+        bar = WindowBar(self, resizable=False)
         bar.title(title)
         layout.addWidget(bar)
-        for heading, paragraph in sections:
-            layout.addWidget(QLabel(heading, objectName="fileTitle"))
-            layout.addWidget(QLabel(paragraph, objectName="welcome", wordWrap=True))
-            layout.addSpacing(5)
-        layout.addWidget(QLabel(note, objectName="guideNote", wordWrap=True))
+        if mineral:
+            _, steps, note = HELP[key]
+            self.entries = {"如何填写研究目标": Entry("从上方列表选择矿物，查阅对应的镜下特征。", steps, note),
+                            **MINERAL_NOTES}
+        elif observation:
+            self.entries = OBSERVATION_NOTES
+        else:
+            _, steps, note = HELP[key]
+            self.entries = {title: Entry("", steps, note)}
+        self.browser = QComboBox(objectName="helpBrowser")
+        self.browser.setAccessibleName("查阅矿物" if mineral else "查阅观测方式")
+        self.browser.setMaxVisibleItems(12)
+        self.browser.addItems(list(self.entries))
+        self.browser.setCurrentIndex(max(0, self.browser.findText(value)))
+        self.browser.setVisible(mineral or observation)
+        layout.addWidget(self.browser)
+        self.subtitle = QLabel(objectName="helpSubtitle")
+        self.subtitle.setWordWrap(True)
+        layout.addWidget(self.subtitle)
+        self.sections = []
+        for _ in range(3):
+            heading = QLabel(objectName="fileTitle")
+            paragraph = QLabel(objectName="welcome", wordWrap=True)
+            self.sections.append((heading, paragraph))
+            layout.addWidget(heading)
+            layout.addWidget(paragraph)
+            layout.addSpacing(3)
+        self.note = QLabel(objectName="guideNote", wordWrap=True)
+        layout.addWidget(self.note)
+        footer = QHBoxLayout()
+        if mineral or observation:
+            footer.addWidget(QLabel("在这里查阅不会更改工程中的选择。", objectName="subtle"))
+        footer.addStretch()
         done = QPushButton("知道了", objectName="primary")
-        done.clicked.connect(dialog.accept)
-        layout.addWidget(done, alignment=Qt.AlignmentFlag.AlignRight)
-        dialog.open()
+        done.clicked.connect(self.accept)
+        footer.addWidget(done)
+        layout.addLayout(footer)
+        self.browser.currentTextChanged.connect(self._display)
+        self._display(self.browser.currentText())
 
-    info = GlyphButton("了解" + title)
-    info.setObjectName("info_" + key)
-    info.clicked.connect(show)
-    row = QHBoxLayout()
-    row.setSpacing(4)
-    row.addWidget(field, 1)
-    row.addWidget(info)
-    return row
+    def _display(self, name):
+        entry = self.entries[name]
+        self.subtitle.setText(entry.subtitle)
+        self.subtitle.setVisible(bool(entry.subtitle))
+        for (title, body), (heading, paragraph) in zip(self.sections, entry.sections, strict=True):
+            title.setText(heading)
+            body.setText(paragraph)
+        self.note.setText(entry.note)
+        self.layout().activate()
+        self.adjustSize()
+
+
+class WithHelp(QWidget):
+    """Overlay a separate accessible click target inside a button or combo border."""
+
+    def __init__(self, owner, field, key):
+        super().__init__()
+        self.field = field
+        self._combo = isinstance(field, QComboBox)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        field.setProperty("inlineHelp", True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(field)
+        title = "观测方式" if key == "illumination" else HELP[key][0]
+        self.info = GlyphButton("了解" + title, self)
+        self.info.on_primary = field.objectName() == "primary"
+        self.info.setObjectName("info_" + key)
+        self.info.clicked.connect(lambda: self._show_help(owner, key))
+        if self._combo:
+            def describe(value):
+                tip = "了解" + (value if value in MINERAL_NOTES or value in OBSERVATION_NOTES else title)
+                self.info.setAccessibleName(tip)
+                self.info.setToolTip(tip)
+            field.currentTextChanged.connect(describe)
+            describe(field.currentText())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        inset = 22 if self._combo else 6
+        self.info.move(self.width() - self.info.width() - inset, (self.height() - self.info.height()) // 2)
+        self.info.raise_()
+
+    def _show_help(self, owner, key):
+        value = self.field.currentText().strip() if self._combo else ""
+        dialog = FieldHelp(owner, key, value)
+        dialog.open()

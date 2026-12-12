@@ -1,12 +1,39 @@
 """Client-side title bars with Qt's platform-native move and resize operations."""
 
-from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget,
 )
 
 from .theme import tone
+
+
+class SurfaceDialog(QDialog):
+    """Paint the dialog surface explicitly on the translucent native window."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(tone(self, "edge"), 1))
+        p.setBrush(tone(self, "bg"))
+        radius = 0 if self.isMaximized() or self.isFullScreen() else 12
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+
+def _rounded(widget, value):
+    if widget is None or widget.property("roundedWindow") == value:
+        return
+    widget.setProperty("roundedWindow", value)
+    if widget.isVisible():
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
 
 
 class _WindowButton(QPushButton):
@@ -64,9 +91,15 @@ class WindowBar(QFrame):
     """Space on the left belongs to the document. Controls on the right keep their own input."""
 
     def __init__(self, owner, *, main=False, resizable=True):
-        owner.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        if main:
+            owner.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            owner.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         super().__init__(owner)
+        self._main = main
         self.setObjectName("header" if main else "dialogBar")
+        if main:
+            _rounded(owner.centralWidget(), True)
+            _rounded(self, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.row = QHBoxLayout(self)
         self.row.setContentsMargins(16 if main else 0, 9 if main else 0, 9 if main else 0, 9 if main else 2)
@@ -136,6 +169,10 @@ class WindowBar(QFrame):
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Type.Show, QEvent.Type.WindowStateChange, QEvent.Type.Resize):
             maximized = obj.isMaximized()
+            rounded = not (maximized or obj.isFullScreen())
+            if self._main:
+                _rounded(obj.centralWidget(), rounded)
+                _rounded(self, rounded)
             if self.max_button:
                 title = "还原" if maximized else "最大化"
                 self.max_button.setAccessibleName(title)

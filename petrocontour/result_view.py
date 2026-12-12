@@ -6,7 +6,7 @@ import math
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableView, QTabWidget,
     QVBoxLayout, QWidget,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from .canvas import AnnotationCanvas
 from .csd_export import COLUMNS
 from .guides import guide_button, show_guide
-from .window_frame import WindowBar
+from .window_frame import SurfaceDialog, WindowBar
 from .theme import tone
 from .project import ResultOptions
 from .project_output import colors_for
@@ -249,7 +249,7 @@ def add_csd(tabs, rows, meta):
     page(tabs, "CSD 分箱表").addWidget(csd_table(rows))
 
 
-class ResultDialog(QDialog):
+class ResultDialog(SurfaceDialog):
     def __init__(self, owner, result):
         super().__init__(owner)
         self.owner = owner

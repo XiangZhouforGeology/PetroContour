@@ -6,7 +6,7 @@ PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量�
 
 [下载 Windows x64 安装包](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) · [安装与签名说明](docs/WINDOWS.md) · [测试与复核](docs/VALIDATION.md)
 
-顶部 **主题** 可切换岩白蓝、深空蓝、砂岩棕与暮光紫。点目标矿物与元素、观测方式、每像素长度、自动分割或掩膜旁的 **ⓘ** 看说明。图像上方可直接切换 **原图 / 叠加复核 / 分割图**，对照同一位置。右上角 **平移视野** 可拖动照片。
+顶部 **主题** 可切换岩白蓝、深空蓝、砂岩棕与暮光紫。点控件内的 **ⓘ** 查看说明。目标和观测方式的弹窗会直接打开当前条目，内置 [32 个矿物或矿物组的镜下特征与边界复核建议](docs/MINERALS.md)。图像上方可直接切换 **原图 / 叠加复核 / 分割图**，对照同一位置。图层、文件名、平移和缩放集中在同一行。从右下角测量表选颗粒，视野会自动居中缩放，多选可一起查看。
 
 **中国地质大学（武汉） 周翔** · [zhouxiang@cug.edu.cn](mailto:zhouxiang@cug.edu.cn)
 

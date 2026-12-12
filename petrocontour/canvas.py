@@ -328,6 +328,28 @@ class AnnotationCanvas(QWidget):
         )
         return self.center_on(center, zoom)
 
+    def fit_grains(self, identifiers) -> bool:
+        """Fit visible parts of the selected contours with room for their neighbours."""
+        bounds = QRectF()
+        if self._image is None:
+            return False
+        for key in identifiers:
+            grain = self._grains.get(key)
+            if grain is None:
+                continue
+            visible = grain.path.boundingRect().intersected(self._image_rect)
+            if not visible.isEmpty():
+                bounds = bounds.united(visible)
+        if bounds.isEmpty():
+            return False
+        zoom = 0.65 * min(self.width() / bounds.width(), self.height() / bounds.height())
+        zoom = self._bounded_zoom(zoom)
+        center = bounds.center()
+        if (self._zoom == zoom and self._to_view(_xy(center)) == self._viewport_center()
+                and not self._fit_on_resize):
+            return True
+        return self.center_on(_xy(center), zoom)
+
     def _bounded_zoom(self, factor: float) -> float:
         return max(self._fit_zoom() / 5, min(24.0, factor))
 

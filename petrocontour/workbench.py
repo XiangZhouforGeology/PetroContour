@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (
 
 from .analysis_session import compute_results, scoped_grains
 from .core import Polygon
+from .controls import WithHelp
 from .minerals import mineral_picker
+from .window_frame import SurfaceDialog
 from .csd_segmentation import SegmentationConfig, SegmentationLimitError
 from .project_output import default_directory, save_results
 from .result_view import ResultDialog
@@ -33,7 +35,7 @@ class _Task(QThread):
             self.error = str(error) or type(error).__name__
 
 
-class _Busy(QDialog):
+class _Busy(SurfaceDialog):
     def reject(self):
         # Neither the source nor the active project may change during a worker operation.
         pass
@@ -41,7 +43,6 @@ class _Busy(QDialog):
 
 def run_task(parent, message, work):
     dialog = _Busy(parent)
-    dialog.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
     dialog.setWindowTitle("PetroContour")
     dialog.setMinimumWidth(365)
     layout = QVBoxLayout(dialog)
@@ -101,7 +102,9 @@ class WorkbenchMixin:
         choice.setToolTip("选已有类别、常见矿物或输入新类别。变更只作用于所选颗粒。")
         choice.setCurrentIndex(choice.findText(self._review_grain().category))
         choice.lineEdit().setPlaceholderText("选择矿物或输入类别")
-        form.addRow(f"为所选 {len(selected)} 颗设置类别", choice)
+        lookup = WithHelp(dialog, choice, "target")
+        lookup.setMinimumWidth(212)
+        form.addRow(f"为所选 {len(selected)} 颗设置类别", lookup)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._set_categories(selected, choice.currentText().strip())
 

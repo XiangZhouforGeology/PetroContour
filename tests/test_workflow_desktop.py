@@ -210,3 +210,58 @@ def test_external_table_overwrites_only_managed_outputs_and_opens_inside_app(win
     assert not dialog.result_paths
     dialog._start()
     assert dialog.open_in_project == ("image", window.photo.path)
+
+
+def test_table_click_sorted_keyboard_multiple_and_reselect_refit_the_view(window):
+    w = window
+    w.auto_btn.click()
+    w.review_order.setCurrentIndex(2)
+    table, canvas = w.grain_table, w.canvas
+    w.inspector.verticalScrollBar().setValue(w.inspector.verticalScrollBar().maximum())
+    w.layer.setCurrentIndex(0)
+    QApplication.processEvents()
+
+    def choose(row, modifier=Qt.KeyboardModifier.NoModifier):
+        target = table.visualItemRect(table.item(row, 0))
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, modifier, target.center())
+        QApplication.processEvents()
+
+    choose(0)
+    assert w.selection == table.item(0, 0).text() == w.project.grains[1].id
+    assert w.layer.currentData() == "overlay"
+    first = canvas.view_position()
+    assert first.center == pytest.approx((100, 55)) and 1 < first.zoom <= 24
+    canvas.fit_image()
+    choose(0)
+    assert canvas.view_position() == first
+    choose(1, Qt.KeyboardModifier.ControlModifier)
+    assert len(w._selected_review_ids()) == 2
+    multiple = canvas.view_position()
+    assert multiple.center == pytest.approx((75, 47.5)) and multiple.zoom < first.zoom
+    for point in [(30, 25), (120, 70)]:
+        assert canvas.rect().contains(canvas._to_view(point).toPoint())
+    choose(0)
+    QTest.keyClick(table, Qt.Key.Key_Down)
+    QApplication.processEvents()
+    assert canvas.view_position().center == pytest.approx((45, 37.5))
+    canvas.fit_image()
+    before = canvas.view_position()
+    click(canvas, (101, 53))
+    assert canvas.view_position() == before
+
+
+def test_navigating_pending_rows_fits_the_next_particle_and_preserves_scope(window):
+    w = window
+    w.auto_btn.click()
+    w.review_next.click()
+    assert w.selection == w.project.grains[0].id
+    assert w.canvas.view_position().center == pytest.approx((45, 37.5))
+    w.review_confirm_advance.click()
+    assert w.selection == w.project.grains[1].id
+    assert w.canvas.view_position().center == pytest.approx((100, 55))
+    assert w.project.grains[0].confirmed and not w.project.grains[1].confirmed
+    original = w.canvas.view_position()
+    w.review_search.setText("missing")
+    assert w.canvas.view_position() == original
+    assert not w.canvas.fit_grains(["missing"])
+    assert w.canvas.view_position() == original
