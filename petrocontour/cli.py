@@ -106,8 +106,13 @@ def main(argv=None):
                 return 8
             viewer.close()
             folder = save_results(analysis, photo.image)
-            if load_project(folder / "project.pcproj") != auto or not (folder / "csd_curve.svg").is_file():
+            saved = load_project(folder / "project.pcproj")
+            if saved != auto:
                 return 9
+            if not (folder / "csd_curve.svg").is_file():
+                return 10
+            if compute_results(saved, photo.image.size).rows != analysis.rows:
+                return 11
             window.dirty = False
         window.close()
         return 0

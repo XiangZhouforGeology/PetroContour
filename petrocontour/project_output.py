@@ -34,7 +34,7 @@ def colors_for(grains):
 
 
 def default_directory(source):
-    source = Path(source)
+    source = Path(source).resolve()
     return source.parent / f"{source.name}-PetroContour"
 
 

@@ -524,7 +524,7 @@ class MainWindow(
         if not self._allow_replace():
             return False
         try:
-            photo = open_image(path)
+            photo = open_image(Path(path).resolve())
             project = Project(photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
                               specimen=photo.path.stem)
             self._activate(photo, project)
@@ -549,7 +549,7 @@ class MainWindow(
                 replacement, _ = QFileDialog.getOpenFileName(self, "重新关联项目原图", str(Path(path).parent), IMAGE_FILTER)
                 if not replacement:
                     return
-                project.image_path = Path(replacement)
+                project.image_path = Path(replacement).resolve()
                 relinked = True
             photo = open_image(project.image_path)
             if project.image_size and photo.image.size != project.image_size:

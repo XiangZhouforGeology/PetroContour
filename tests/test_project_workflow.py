@@ -1,7 +1,9 @@
 import csv
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import shutil
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -138,6 +140,46 @@ def test_saved_scope_and_edges_roundtrip_with_cli_table(specimen, tmp_path):
     with (first / "categories.csv").open(encoding="utf-8-sig") as stream:
         records = list(csv.DictReader(stream))
     assert len(records) == 2 and records[0]["review_confirmed"] == "False"
+
+
+def test_relative_photo_remains_linked_when_the_working_directory_changes(specimen, tmp_path, monkeypatch):
+    original, im = specimen
+    monkeypatch.chdir(tmp_path)
+    project = replace(original, image_path=Path(original.image_path.name))
+    monkeypatch.chdir(tmp_path.parent)
+    folder = save_results(compute_results(project, im.size), im)
+    assert folder == default_directory(original.image_path)
+    assert load_project(folder / "project.pcproj") == project
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows short paths")
+def test_windows_short_directory_roundtrip_and_relocation(specimen, tmp_path):
+    import ctypes
+
+    original, im = specimen
+    root = tmp_path / "Very long microscopy session name"
+    root.mkdir()
+    image = root / original.image_path.name
+    shutil.copyfile(original.image_path, image)
+    short = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(root), short, len(short))
+    assert 0 < length < len(short)
+    alias = Path(short.value)
+    if alias == root.resolve():
+        pytest.skip("This volume has no short filename aliases.")
+    project = replace(original, image_path=alias / image.name)
+    baseline = compute_results(project, im.size)
+    folder = save_results(baseline, im, alias / "results")
+    record = folder / "project.pcproj"
+    assert load_project(record) == project
+    assert Path(json.loads(record.read_text(encoding="utf-8"))["image"]["path"]) == Path("..") / image.name
+    assert default_directory(alias / image.name) == default_directory(image)
+    relocated = tmp_path / "移动后"
+    shutil.copytree(root, relocated)
+    restored = load_project(relocated / "results" / record.name)
+    assert restored.image_path == (relocated / image.name).resolve()
+    assert photo_sha256(restored.image_path) == project.sha256
+    assert compute_results(restored, im.size).rows == baseline.rows
 
 
 def test_overwrite_keeps_notes_drops_stale_csd_and_preserves_raw(specimen):

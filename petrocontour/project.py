@@ -63,6 +63,10 @@ class Project:
     options: ResultOptions = field(default_factory=ResultOptions)
     segmentation: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        # Match load_project even when Windows supplied an 8.3 alias or the caller changes cwd.
+        self.image_path = Path(self.image_path).resolve()
+
     def add_grain(self, polygon: Polygon, confirmed: bool = True, *, category="未分类") -> Grain:
         grain = Grain(f"G{self.next_id:04d}", polygon, confirmed, category=category)
         self.next_id += 1
@@ -91,8 +95,11 @@ def _grain_record(grain):
 
 def save_project(path: Path, project: Project, *, destination_dir=None) -> None:
     path = path.resolve()
+    # Staged output is moved to its final directory after writing. Normalize both
+    # sides before relpath so an alias does not turn a sibling into a machine-specific path.
+    parent = Path(destination_dir).resolve() if destination_dir is not None else path.parent
     try:
-        image_path = os.path.relpath(project.image_path.resolve(), destination_dir or path.parent)
+        image_path = os.path.relpath(project.image_path.resolve(), parent)
     except ValueError:
         image_path = str(project.image_path.resolve())
     calibration = project.calibration
