@@ -1,6 +1,6 @@
 """Versioned, atomically saved records for a single oriented source photo."""
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -14,6 +14,34 @@ from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements,
 
 class ProjectError(ValueError):
     """The project file cannot be opened or contains invalid data."""
+
+
+@dataclass(frozen=True)
+class ResultOptions:
+    categories: tuple[str, ...] = ()  # Empty means all, including new categories.
+    confirmed_only: bool = False
+    axes: tuple[float, ...] = ()  # Empty means fit the population.
+    bins: int = 4
+    edges: tuple[float, ...] = ()
+
+    def __post_init__(self):
+        if (not isinstance(self.categories, (tuple, list))
+                or any(not isinstance(v, str) or not v.strip() for v in self.categories)
+                or type(self.confirmed_only) is not bool or type(self.bins) is not int or not 1 <= self.bins <= 16):
+            raise ProjectError("项目中的计算范围或分档无效。")
+        if not isinstance(self.axes, (tuple, list)) or (self.axes and (
+                len(self.axes) != 3 or any(type(v) not in (int, float) or not math.isfinite(v) for v in self.axes)
+                or not 0 < self.axes[0] <= self.axes[1] <= self.axes[2] <= self.axes[0] * 100)):
+            raise ProjectError("请填写短轴 ≤ 中轴 ≤ 长轴的三项正数，长短比不超过 100。")
+        object.__setattr__(self, "categories", tuple(dict.fromkeys(self.categories)))
+        object.__setattr__(self, "axes", tuple(self.axes))
+        if not isinstance(self.edges, (list, tuple)):
+            raise ProjectError("固定分档需要一组毫米数值。")
+        if self.edges:
+            from .csd import _checked_edges
+
+            _checked_edges(self.edges)
+        object.__setattr__(self, "edges", tuple(map(float, self.edges)))
 
 
 @dataclass
@@ -32,9 +60,11 @@ class Project:
     calibration: Calibration | None = None
     calibration_line: tuple | None = None
     next_id: int = 1
+    options: ResultOptions = field(default_factory=ResultOptions)
+    segmentation: dict = field(default_factory=dict)
 
-    def add_grain(self, polygon: Polygon, confirmed: bool = True) -> Grain:
-        grain = Grain(f"G{self.next_id:04d}", polygon, confirmed)
+    def add_grain(self, polygon: Polygon, confirmed: bool = True, *, category="未分类") -> Grain:
+        grain = Grain(f"G{self.next_id:04d}", polygon, confirmed, category=category)
         self.next_id += 1
         self.grains.append(grain)
         return grain
@@ -55,18 +85,21 @@ def _grain_record(grain):
     return {
         "id": grain.id, "polygon": _polygon_dict(grain.polygon), "confirmed": grain.confirmed,
         "review_flagged": grain.review_flagged, "review_note": grain.review_note,
+        "category": grain.category,
     }
 
 
-def save_project(path: Path, project: Project) -> None:
+def save_project(path: Path, project: Project, *, destination_dir=None) -> None:
     path = path.resolve()
     try:
-        image_path = os.path.relpath(project.image_path.resolve(), path.parent)
+        image_path = os.path.relpath(project.image_path.resolve(), destination_dir or path.parent)
     except ValueError:
         image_path = str(project.image_path.resolve())
     calibration = project.calibration
     record = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "options": asdict(project.options),
+        "segmentation": project.segmentation,
         "image": {
             "path": image_path,
             "sha256": project.sha256,
@@ -96,7 +129,7 @@ def save_project(path: Path, project: Project) -> None:
             mode="w", encoding="utf-8", dir=path.parent, prefix=".petrocontour-", delete=False
         ) as file:
             temporary = Path(file.name)
-            json.dump(record, file, ensure_ascii=False, indent=2, allow_nan=False)
+            json.dump(record, file, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             file.write("\n")
             file.flush()
             os.fsync(file.fileno())
@@ -122,8 +155,10 @@ def _polygon(record):
 def load_project(path: Path) -> Project:
     try:
         record = json.loads(path.read_text(encoding="utf-8-sig"))
-        if record["schema_version"] != 1:
+        if record["schema_version"] not in (1, 2):
             raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
+        if not isinstance(record.get("segmentation", {}), dict):
+            raise ProjectError("项目中的分割参数无效。")
         image = record["image"]
         source = (path.resolve().parent / image["path"]).resolve()
         oriented_size = tuple(image.get("oriented_size", ()))
@@ -139,6 +174,8 @@ def load_project(path: Path) -> Project:
             source_size=source_size, orientation=orientation, specimen=str(record.get("specimen", "")),
             target=str(record.get("target", "")), illumination=str(record.get("illumination", "")),
             notes=str(record.get("notes", "")), roi=_polygon(record.get("roi")),
+            options=ResultOptions(**record.get("options", {"confirmed_only": True})),
+            segmentation=record.get("segmentation", {}),
         )
         identifiers = set()
         for item in record.get("grains", ()):
@@ -153,6 +190,7 @@ def load_project(path: Path) -> Project:
             project.grains.append(Grain(
                 grain_id, polygon, confirmed, review_flagged=item.get("review_flagged", False),
                 review_note=item.get("review_note", ""),
+                category=item.get("category", "未分类"),
             ))
         existing_ids = (int(key[1:]) for key in identifiers if key.startswith("G") and key[1:].isdigit())
         project.next_id = max(1, int(record.get("next_id", 1)), max(existing_ids, default=0) + 1)

@@ -85,6 +85,29 @@ def main(argv=None):
             window._apply_review_merge(*reviewed.grains)
             if len(reviewed.grains) != 1 or pixel_area(reviewed.grains[0].polygon, 8, 4) != 12:
                 return 7
+            from .analysis_session import compute_results
+            from .core import Calibration
+            from .project_output import save_results
+            from .result_view import ResultDialog
+            from .segmentation import apply_segmentation, segment_photo
+
+            source = work / "原图.png"
+            original = Image.new("L", (80, 60))
+            original.paste(220, (12, 9, 28, 30))
+            original.paste(220, (42, 18, 64, 43))
+            original.save(source)
+            photo = open_image(source)
+            auto = apply_segmentation(Project(source, calibration=Calibration(1, 1, "µm")),
+                                      *segment_photo(photo.image, None))
+            window._activate(photo, auto)
+            analysis = compute_results(auto, photo.image.size)
+            viewer = ResultDialog(window, analysis)
+            if viewer.particles.model().rowCount() != 2 or analysis.metadata.get("included_count") != 2:
+                return 8
+            viewer.close()
+            folder = save_results(analysis, photo.image)
+            if load_project(folder / "project.pcproj") != auto or not (folder / "csd_curve.svg").is_file():
+                return 9
             window.dirty = False
         window.close()
         return 0

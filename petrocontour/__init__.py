@@ -1,3 +1,3 @@
 """PetroContour desktop application."""
 
-__version__ = "0.1.26"
+__version__ = "0.1.27"

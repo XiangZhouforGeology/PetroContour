@@ -15,6 +15,9 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
+from .analysis_session import measure
+from .project_output import colors_for
+from .workbench import WorkbenchMixin
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
@@ -30,11 +33,11 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 IMAGE_FILTER = "二维岩相图像 (*.jpg *.jpeg *.png *.tif *.tiff *.bmp);;所有文件 (*)"
 STATUSES = {"complete": "完整", "edge": "触边", "pending": "待复核", "outside": "区外", "empty": "空轮廓"}
 TOOLS = {
-    "select": ("选择 / 修订", "V", "选择颗粒后，拖动轮廓顶点可修订。"),
+    "select": ("点选颗粒 / 拖动顶点", "V", "点颗粒看详情，拖动边界顶点可调整轮廓。"),
     "pan": ("平移视野", "H", "拖动图像平移，滚轮缩放。"),
-    "calibrate": ("比例尺标定", "S", "依次点选图中标尺的两个端点。"),
+    "calibrate": ("点两端标定比例尺", "S", "点图中标尺两端，输入这段线代表的实际长度。"),
     "roi": ("圈定分析区", "R", "点击添加顶点，双击或按 Enter 闭合。"),
-    "grain": ("描绘颗粒", "G", "沿颗粒边界点击，双击或按 Enter 闭合。"),
+    "grain": ("补画漏掉的颗粒", "G", "沿颗粒边界点击，双击或按 Enter 闭合。"),
 }
 
 
@@ -117,7 +120,7 @@ class SizeHistogram(QWidget):
 
 
 class MainWindow(
-    ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
+    WorkbenchMixin, ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
     QMainWindow,
 ):
     def __init__(self):
@@ -128,6 +131,11 @@ class MainWindow(
         self.resize(1480, 920)
         self.setMinimumSize(1050, 700)
         self.project = None
+        self._last_result = None
+        self._measured = None
+        self._display = None
+        self._is_demo = False
+        self._example_windows = []
         self.photo = None
         self.project_path = None
         self.analysis = None
@@ -159,15 +167,16 @@ class MainWindow(
         identity = QVBoxLayout()
         identity.setSpacing(0)
         identity.addWidget(label("PetroContour", "brand"))
-        identity.addWidget(label("岩相颗粒测量工作台", "subtle"))
+        identity.addWidget(label("岩相分析    /    v" + __version__, "subtle"))
         header_layout.addLayout(identity)
         header_layout.addSpacing(15)
         header_layout.addStretch(1)
         self.open_btn = button("导入原图", self.choose_image)
-        self.project_btn = button("打开项目", self.choose_project)
-        self.save_btn = button("保存项目", self.save_current)
-        self.export_btn = button("导出分析", self.export_current, "primary")
-        for widget in (self.open_btn, self.project_btn, self.save_btn, self.export_btn):
+        self.project_btn = button("打开工程", self.choose_project)
+        self.save_btn = button("保存工程", self.save_current, tip="保存可继续编辑的工程文件 · Ctrl+S")
+        self.export_btn = button("保存结果", self._save_current_results)
+        self.results_btn = button("查看结果", self._view_results, "primary", "按当前分割计算并查看 CSD、三维晶形和测量表")
+        for widget in (self.open_btn, self.project_btn, self.save_btn, self.export_btn, self.results_btn):
             header_layout.addWidget(widget)
         layout.addWidget(header)
 
@@ -180,31 +189,32 @@ class MainWindow(
         self.splitter.addWidget(self._build_center())
         self.splitter.addWidget(self._build_right())
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([224, 920, 310])
+        self.splitter.setSizes([235, 920, 357])
         content.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(3, 6, 2, 0)
         self.message = label("就绪", "statusBarText")
+        self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.cursor_position = label("", "statusBarText")
-        footer.addWidget(self.message)
-        footer.addStretch(1)
+        footer.addWidget(self.message, 1)
         footer.addWidget(self.cursor_position)
         content.addLayout(footer)
         self.set_mode("select")
 
     def _build_left(self):
         panel = frame("rail")
-        panel.setMinimumWidth(192)
-        panel.setMaximumWidth(260)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(13, 11, 13, 11)
-        layout.setSpacing(7)
-        layout.addWidget(label("标本", "section"))
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(5)
+        layout.addWidget(label("01   原图与标尺", "section"))
         self.image_info = label("未导入图像", "subtle", True)
         layout.addWidget(self.image_info)
         self.specimen = QLineEdit(placeholderText="样品编号")
         self.target = QLineEdit(placeholderText="目标矿物或颗粒")
+        self.target.setToolTip("记录研究目标。计算类别可在右侧设置，查看结果时勾选。")
         self.illumination = QComboBox()
         self.illumination.addItems(["观测方式未注明", "单偏光（PPL）", "正交偏光（XPL）", "反射光", "背散射电子（BSE）", "其他"])
         layout.addWidget(self.specimen)
@@ -213,9 +223,6 @@ class MainWindow(
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.editingFinished.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
-        layout.addSpacing(4)
-        layout.addWidget(frame("rule"))
-        layout.addWidget(label("分析工具", "section"))
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         for mode, (name, shortcut, hint) in TOOLS.items():
@@ -223,17 +230,36 @@ class MainWindow(
             widget.setCheckable(True)
             self.tools[mode] = widget
             self.tool_group.addButton(widget)
+        self.spacing_btn = button("已知每像素长度…", self.device_calibration, tip="有仪器标定值时输入实际长度，无需在图中画线")
+        layout.addWidget(self.tools["calibrate"])
+        layout.addWidget(self.spacing_btn)
+        layout.addWidget(self.tools["roi"])
+        layout.addWidget(frame("rule"))
+        layout.addWidget(label("02   分割", "section"))
+        self.auto_btn = button("一键分割并计算", self._automatic, "primary",
+                               "自动寻找占比较小的亮区或暗区。未标定时仅计算像素和轴比。")
+        self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
+        self.gray_sampling_btn = button("点取多组灰度…", self.open_gray_sampling)
+        self.mask_btn = button("导入类别或元素掩膜…", self._import_masks)
+        for widget in (self.auto_btn, self.suggest_btn, self.gray_sampling_btn, self.mask_btn):
             layout.addWidget(widget)
-        self.suggest_btn = button("阈值候选…", self.suggest, tip="按灰度生成待复核轮廓，由研究者确认。")
-        self.gray_sampling_btn = button("灰度取样识别…", self.open_gray_sampling)
+        layout.addWidget(frame("rule"))
+        layout.addWidget(label("03   复核与修订", "section"))
+        for mode in ("select", "grain", "pan"):
+            layout.addWidget(self.tools[mode])
         self.undo_btn = button("撤销上一步", self.undo, tip="Ctrl+Z")
-        layout.addWidget(self.suggest_btn)
-        layout.addWidget(self.gray_sampling_btn)
         layout.addWidget(self.undo_btn)
         layout.addStretch(1)
         layout.addWidget(frame("rule"))
-        layout.addWidget(button("打开岩相示例", self.open_demo, tip="橄榄玄武岩薄片 · 正交偏光"))
-        return panel
+        layout.addWidget(button("在新窗口打开示例", self.open_example, tip="橄榄玄武岩薄片 · 保留当前工程"))
+        rail = QScrollArea(objectName="workflowScroll")
+        rail.setWidgetResizable(True)
+        rail.setFrameShape(QFrame.Shape.NoFrame)
+        rail.setMinimumWidth(240)
+        rail.setMaximumWidth(255)
+        rail.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        rail.setWidget(panel)
+        return rail
 
     def _build_center(self):
         panel = frame("canvasShell")
@@ -244,11 +270,18 @@ class MainWindow(
         toolbar = QHBoxLayout(bar)
         toolbar.setContentsMargins(10, 6, 7, 6)
         self.image_title = label("图像视野", "fileTitle")
+        self.image_title.setTextFormat(Qt.TextFormat.PlainText)
         self.image_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(self.image_title, 1)
         self.zoom_label = label("—", "subtle")
         toolbar.addWidget(self.zoom_label)
         self.canvas = AnnotationCanvas()
+        self.layer = QComboBox()
+        for name, value in (("原图", "original"), ("叠加复核", "overlay"), ("分割图", "mask")):
+            self.layer.addItem(name, value)
+        self.layer.setCurrentIndex(1)
+        self.layer.currentIndexChanged.connect(lambda: self.canvas.set_layer(self.layer.currentData()))
+        toolbar.addWidget(self.layer)
         for text, slot, tip in [
             ("−", self.canvas.zoom_out, "缩小"), ("＋", self.canvas.zoom_in, "放大"),
             ("适合", self.canvas.fit_image, "适合窗口"), ("1:1", self.canvas.original_size, "原始像素尺寸"),
@@ -260,9 +293,10 @@ class MainWindow(
         footer = QHBoxLayout(canvas_footer)
         footer.setContentsMargins(10, 5, 10, 5)
         self.mode_hint = label("", "subtle")
+        self.mode_hint.setWordWrap(True)
         footer.addWidget(self.mode_hint, 1)
         self.show_labels = QCheckBox("颗粒编号")
-        self.show_labels.setChecked(True)
+        self.canvas.set_show_labels(False)
         footer.addWidget(self.show_labels)
         layout.addWidget(canvas_footer)
         self.show_labels.toggled.connect(self.canvas.set_show_labels)
@@ -275,15 +309,50 @@ class MainWindow(
         self.canvas.calibration_drawn.connect(self._accept_calibration)
         self.canvas.selection_changed.connect(self._select)
         self.canvas.deletion_requested.connect(self.delete_grain)
+        self.canvas.drawing_cancelled.connect(lambda: self.set_mode("select"))
         return panel
 
     def _build_right(self):
-        panel = frame("inspector")
-        layout = QVBoxLayout(panel)
+        inspector = frame("inspector")
+        inspector.setMinimumWidth(352)
+        inspector.setMaximumWidth(405)
+        pinned = layout = QVBoxLayout(inspector)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(12, 11, 12, 11)
         layout.setSpacing(7)
-        layout.addWidget(label("测量与统计", "section"))
+        row = QHBoxLayout()
+        row.addWidget(label("颗粒详情", "section"), 1)
+        self.focus_btn = button("聚焦", self.review_focus_selected)
+        self.category_btn = button("设置类别", self._assign_category)
+        row.addWidget(self.focus_btn)
+        row.addWidget(self.category_btn)
+        layout.addLayout(row)
+        self.grain_detail = label("点击分割图上的颗粒查看测量值。", "detail", True)
+        self.grain_detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.grain_detail.setMinimumHeight(55)
+        layout.addWidget(self.grain_detail)
+        actions = QHBoxLayout()
+        self.confirm_btn = button("确认颗粒", self.confirm_selected)
+        self.delete_btn = button("删除颗粒", lambda: self.delete_grain(self.selection))
+        actions.addWidget(self.confirm_btn)
+        actions.addWidget(self.delete_btn)
+        self._build_review_edit(actions)
+        layout.addLayout(actions)
+        corrections = QHBoxLayout()
+        self.redraw_btn = button("重新圈定", self._start_redraw, tip="画新边界替换所选颗粒的轮廓和孔洞，保留编号")
+        self.split_btn = button("细分", self._start_review_cut)
+        self.merge_btn = button("合并附近颗粒", self._choose_review_merge)
+        for widget in (self.redraw_btn, self.split_btn, self.merge_btn):
+            corrections.addWidget(widget)
+        layout.addLayout(corrections)
+        self._build_review_marks(layout)
+        layout.addWidget(frame("rule"))
+        panel = frame("overview")
+        layout = QVBoxLayout(panel)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        layout.setContentsMargins(0, 0, 3, 0)
+        layout.setSpacing(7)
+        layout.addWidget(label("工程概况  ·  全部分割", "section"))
         scale = frame("scaleCard")
         scale_layout = QVBoxLayout(scale)
         scale_layout.setContentsMargins(9, 6, 9, 6)
@@ -305,7 +374,11 @@ class MainWindow(
             box.addWidget(label(title, "metricLabel"))
             grid.addWidget(tile, index // 2, index % 2)
         layout.addLayout(grid)
-        layout.addWidget(label("等效圆直径分布", "smallTitle"))
+        self.scope_info = label("", "attention", True)
+        self.scope_info.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.scope_info)
+        self.hist_title = label("等效圆直径分布", "smallTitle")
+        layout.addWidget(self.hist_title)
         self.histogram = SizeHistogram()
         layout.addWidget(self.histogram)
         layout.addWidget(label("颗粒测量表", "smallTitle"))
@@ -322,26 +395,16 @@ class MainWindow(
         self.grain_table.setMinimumHeight(103)
         self._build_review_controls(layout, display, STATUSES)
         layout.addWidget(self.grain_table, 1)
-        self.grain_detail = label("从图像或表中选择颗粒查看测量值。", "subtle", True)
-        self.grain_detail.setMinimumHeight(35)
-        layout.addWidget(self.grain_detail)
-        actions = QHBoxLayout()
-        self.confirm_btn = button("确认颗粒", self.confirm_selected)
-        self.delete_btn = button("删除颗粒", lambda: self.delete_grain(self.selection))
-        actions.addWidget(self.confirm_btn)
-        actions.addWidget(self.delete_btn)
-        self._build_review_edit(actions)
-        layout.addLayout(actions)
-        self._build_review_marks(layout)
         scroll = QScrollArea(objectName="inspectorScroll")
+        self.inspector = scroll
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(340)
-        scroll.setMaximumWidth(396)
+        scroll.setMinimumHeight(190)
         scroll.viewport().setAutoFillBackground(False)
         scroll.setWidget(panel)
-        return scroll
+        pinned.addWidget(scroll, 1)
+        return inspector
 
     def _create_menu(self):
         def action(menu, title, callback, shortcut=None):
@@ -354,10 +417,11 @@ class MainWindow(
 
         file = self.menuBar().addMenu("文件")
         action(file, "导入原图…", self.choose_image, QKeySequence.StandardKey.Open)
-        action(file, "打开项目…", self.choose_project, QKeySequence("Ctrl+Shift+O"))
-        action(file, "保存项目", self.save_current, QKeySequence.StandardKey.Save)
-        action(file, "项目另存为…", lambda: self.save_current(save_as=True), QKeySequence.StandardKey.SaveAs)
-        action(file, "导出分析包…", self.export_current, QKeySequence("Ctrl+E"))
+        action(file, "打开工程…", self.choose_project, QKeySequence("Ctrl+Shift+O"))
+        action(file, "保存工程", self.save_current, QKeySequence.StandardKey.Save)
+        action(file, "工程另存为…", lambda: self.save_current(save_as=True), QKeySequence.StandardKey.SaveAs)
+        action(file, "保存当前结果", self._save_current_results, QKeySequence("Ctrl+E"))
+        action(file, "另存已确认颗粒分析包…", self.export_current)
         file.addSeparator()
         action(file, "退出", self.close, QKeySequence.StandardKey.Quit)
         edit = self.menuBar().addMenu("分析")
@@ -366,13 +430,18 @@ class MainWindow(
         for key, (title, shortcut, _) in TOOLS.items():
             action(edit, title, lambda checked=False, mode=key: self.set_mode(mode), QKeySequence(shortcut))
         edit.addSeparator()
-        action(edit, "输入设备标定…", self.device_calibration)
+        action(edit, "已知每像素实际长度…", self.device_calibration)
         action(edit, "清除比例尺", self.clear_calibration)
         action(edit, "使用整图作分析区", self.clear_roi)
-        action(edit, "阈值候选…", self.suggest)
-        self.gray_sampling_action = action(edit, "灰度取样识别…", self.open_gray_sampling)
+        action(edit, "读取分析区和标尺（JSON）…", self._import_roi)
+        action(edit, "一键分割并计算", self._automatic)
+        action(edit, "按明暗或颜色分割…", self._segment_settings)
+        self.gray_sampling_action = action(edit, "点取多组灰度…", self.open_gray_sampling)
+        action(edit, "导入已配准的类别或元素掩膜…", self._import_masks)
+        action(edit, "补找少量亮暗颗粒（缩略图）…", self.suggest)
         edit.addSeparator()
-        action(edit, "自动 CSD…", self.open_csd, QKeySequence("Ctrl+Shift+D"))
+        action(edit, "按当前分割查看结果…", self._view_results, QKeySequence("Ctrl+Shift+D"))
+        action(edit, "独立文件分析（测量表、掩膜等）…", self.open_csd)
         self.review_workspace_menu = self.menuBar().addMenu("复核")
         self.build_review_view_menu(self.review_workspace_menu)
         self.review_workspace_menu.addSeparator()
@@ -381,11 +450,12 @@ class MainWindow(
         self._add_review_exports(self.review_workspace_menu)
         self._sync_history_controls()
         help_menu = self.menuBar().addMenu("帮助")
-        action(help_menu, "打开岩相示例", self.open_demo)
+        action(help_menu, "在新窗口打开示例", self.open_example)
         action(help_menu, "关于 PetroContour", self.about)
 
     def notice(self, text):
         self.message.setText(text)
+        self.message.setToolTip(text)
 
     def open_gray_sampling(self):
         if self.photo is None or self.project is None:
@@ -393,22 +463,29 @@ class MainWindow(
         from .gray_dialog import GraySamplingDialog
 
         try:
-            dialog = GraySamplingDialog(self.photo, self.project.roi, self)
+            dialog = GraySamplingDialog(self.photo, self.project.roi, self, apply=self._apply_samples)
+            dialog.restore_samples(self.project.segmentation)
         except (OSError, ValueError) as error:
             self.fail("无法读取灰度图像", error)
             return
-        dialog.exec()
-        if dialog.exported_path:
+        if dialog.exec() != QDialog.DialogCode.Accepted and dialog.exported_path:
             self.notice(f"灰度掩膜已导出：{dialog.exported_path.name}")
+        dialog.deleteLater()
 
     def open_csd(self):
         from .csd_dialog import CsdDialog
 
-        source = self.photo.path if self.photo is not None else None
-        dialog = CsdDialog(self, source)
+        dialog = CsdDialog(self)
         dialog.exec()
-        if dialog.result_paths:
+        if dialog.open_in_project:
+            kind, source = dialog.open_in_project
+            if kind == "project":
+                self._open_project(source)
+            else:
+                self._open_photo(source)
+        elif dialog.result_paths:
             self.notice("CSD 结果已导出。")
+        dialog.deleteLater()
 
     def fail(self, title, error):
         self.notice(title)
@@ -420,6 +497,8 @@ class MainWindow(
     def set_mode(self, mode):
         if mode != "select" and self.project is None:
             return
+        if mode not in ("select", "pan"):
+            self._show_annotations()
         self.tools[mode].setChecked(True)
         self.canvas.set_mode(mode)
         self.mode_hint.setText(TOOLS[mode][2] if self.project else "导入二维显微图像或打开岩相示例开始分析。")
@@ -457,6 +536,10 @@ class MainWindow(
 
     def choose_project(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开 PetroContour 项目", "", "PetroContour 项目 (*.pcproj)")
+        if path:
+            self._open_project(Path(path))
+
+    def _open_project(self, path):
         if not path or not self._allow_replace():
             return
         try:
@@ -478,9 +561,19 @@ class MainWindow(
         except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
             self.fail("无法打开项目", error)
 
+    def open_example(self):
+        example = MainWindow()
+        example.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._example_windows.append(example)
+        example.destroyed.connect(lambda: self._example_windows.remove(example))
+        example.resize(self.size())
+        example.show()
+        example.open_demo()
+        return example
+
     def open_demo(self):
-        if not self._allow_replace():
-            return
+        if self.project:
+            return self.open_example()
         photo = open_image(ASSETS / "demo-thin-section.jpg")
         line = ((1122, 1004), (1234, 1004))
         project = Project(
@@ -501,6 +594,21 @@ class MainWindow(
 
     def _activate(self, photo, project, path=None, dirty=False):
         self.update_timer.stop()
+        self._last_result = None
+        self.analysis = None
+        self._is_demo = photo.path == ASSETS / "demo-thin-section.jpg"
+        self._measured = None
+        self._reset_filters()
+        self.layer.setCurrentIndex(1)
+        self.inspector.verticalScrollBar().setValue(0)
+        self._display = photo.image
+        if photo.path.is_file():
+            with Image.open(photo.path) as original:
+                if original.mode in {"I", "F"} or original.mode.startswith("I;16"):
+                    from .gray_dialog import _display_image
+                    from .gray_sampling import open_gray
+
+                    self._display = _display_image(photo, open_gray(photo.path))
         self.photo = photo
         self.project = project
         self.project_path = path
@@ -508,7 +616,7 @@ class MainWindow(
         self.history.clear()
         self.redo_history.clear()
         self.dirty = dirty
-        self.canvas.set_image(photo.image)
+        self.canvas.set_image(self._display)
         self._sync_project()
         self.set_mode("select")
         self._refresh_annotations()
@@ -530,16 +638,22 @@ class MainWindow(
             self.image_info.setText(f"{self.photo.width} × {self.photo.height} px")
         for widget in [
             *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.gray_sampling_action,
-            self.save_btn, self.export_btn,
+            self.save_btn, self.spacing_btn, self.auto_btn, self.mask_btn, self.layer,
         ]:
             widget.setEnabled(project is not None)
         self._title()
+        self._update_result_state()
         self._refresh_details()
 
     def _title(self):
-        stem = self.project_path.stem if self.project_path else (self.project.specimen if self.project else "")
+        stem = self.project.specimen or self.project.image_path.name if self.project else ""
         parts = [text for text in (stem, "PetroContour") if text]
         self.setWindowTitle(" · ".join(parts) + (" *" if self.dirty else ""))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "image_title"):
+            self.image_title.setVisible(self.width() >= 1120)
 
     def _metadata_edited(self, *_):
         if not self.project:
@@ -547,12 +661,17 @@ class MainWindow(
         data = (self.specimen.text().strip(), self.target.text().strip(), self.illumination.currentText() if self.illumination.currentIndex() else "")
         if data != (self.project.specimen, self.project.target, self.project.illumination):
             self.project.specimen, self.project.target, self.project.illumination = data
+            self._last_result = None
+            self._update_result_state()
             self.dirty = True
             self._title()
 
     def _refresh_annotations(self):
+        self._last_result = None
         p = self.project
         if p:
+            palette = colors_for(p.grains)
+            self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
             self.canvas.set_annotations(
                 p.roi.points if p.roi else None,
                 [(g.id, g.polygon.points, g.polygon.holes, g.confirmed) for g in p.grains],
@@ -564,6 +683,7 @@ class MainWindow(
             self.canvas.set_selected(self.selection)
             self.update_timer.start()
         self._sync_history_controls()
+        self._update_result_state()
 
     def _accept_polygon(self, mode, points):
         if not self.project:
@@ -573,6 +693,9 @@ class MainWindow(
             return
         if mode == "review_hole":
             self._apply_review_hole(points)
+            return
+        if mode == "redraw":
+            self._finish_redraw(points)
             return
         try:
             polygon = Polygon(points)
@@ -584,8 +707,11 @@ class MainWindow(
             self.project.roi = polygon
             self.notice("已设置有效分析区。")
         else:
-            self.selection = self.project.add_grain(polygon).id
+            lead = self._review_grain()
+            category = lead.category if lead else (self.project.target[:80] or "未分类")
+            self.selection = self.project.add_grain(polygon, category=category).id
             self.notice(f"已记录颗粒 {self.selection}。")
+        self.set_mode("select")
         self._refresh_annotations()
 
     def _edit_polygon(self, grain_id, points):
@@ -598,7 +724,7 @@ class MainWindow(
                     self._refresh_annotations()
                     return
                 self._record_revision(f"修订 {grain_id} 顶点")
-                self.project.grains[i] = replace(grain, polygon=corrected)
+                self.project.grains[i] = replace(grain, polygon=corrected, confirmed=False)
                 self._refresh_annotations()
                 return
 
@@ -626,11 +752,22 @@ class MainWindow(
     def device_calibration(self):
         if not self.project:
             return
-        dialog, form = self._form("设备标定")
-        x_scale, y_scale = self._positive(1), self._positive(1)
+        dialog, form = self._form("输入每个像素代表的实际长度")
+        current = self.project.calibration
+        x_scale = self._positive(current.x_per_pixel if current else 1)
+        y_scale = self._positive(current.y_per_pixel if current else 1)
         unit = self._unit_box()
-        form.addRow("X 方向实际长度 / px", x_scale)
-        form.addRow("Y 方向实际长度 / px", y_scale)
+        if current:
+            unit.setCurrentText(current.unit)
+        form.addRow("例如 100 个像素代表 50 µm，每像素填 0.5，单位选 µm。")
+        same = QCheckBox("横纵比例相同", checked=x_scale.value() == y_scale.value())
+        same.toggled.connect(y_scale.setDisabled)
+        y_scale.setDisabled(same.isChecked())
+        x_scale.valueChanged.connect(lambda v: y_scale.setValue(v) if same.isChecked() else None)
+        same.toggled.connect(lambda checked: y_scale.setValue(x_scale.value()) if checked else None)
+        form.addRow("横向每像素长度", x_scale)
+        form.addRow("纵向每像素长度", y_scale)
+        form.addRow(same)
         form.addRow("单位", unit)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._record_revision()
@@ -652,6 +789,29 @@ class MainWindow(
             self.project.roi = None
             self._refresh_annotations()
             self.notice("当前分析区为整张图像。")
+
+    def _import_roi(self):
+        if not self.project:
+            return
+        from .csd_workflow import _image_roi, _scale
+
+        path, _ = QFileDialog.getOpenFileName(self, "读取分析区和可选标尺", str(self.photo.path.parent), "分析区 (*.json)")
+        if not path:
+            return
+        try:
+            roi, scale = _image_roi(Path(path), self.photo, False)
+            calibration = _scale(scale) if scale is not None else None
+            analyze(self.photo.width, self.photo.height, [], roi)
+        except (ValueError, TypeError, OSError, KeyError) as error:
+            self.fail("无法读取分析区", error)
+            return
+        self._record_revision("读取分析区与标尺")
+        self.project.roi = roi
+        if calibration:
+            self.project.calibration = calibration
+            self.project.calibration_line = None
+        self._refresh_annotations()
+        self.notice("已读取分析区和标尺。" if calibration else "已读取分析区，保留当前标尺。")
 
     def _form(self, title):
         dialog = QDialog(self)
@@ -683,7 +843,8 @@ class MainWindow(
     def suggest(self):
         if not self.project:
             return
-        dialog, form = self._form("生成待复核候选")
+        dialog, form = self._form("在缩略图中补找颗粒")
+        form.addRow("最多补找 30 颗，仅用于查漏。全分辨率请用“分割”。")
         threshold = QSpinBox(minimum=0, maximum=255, value=128)
         polarity = QComboBox()
         polarity.addItems(["亮颗粒", "暗颗粒"])
@@ -755,8 +916,15 @@ class MainWindow(
         p, photo = self.project, self.photo
         try:
             self.analysis = analyze(photo.width, photo.height, p.grains, p.roi, p.calibration)
+            if not self.analysis.summary.pending_count:
+                self._measured = self.analysis
+            elif self._last_result and self._last_result.grains == tuple(p.grains):
+                self._measured = self._last_result.analysis
+            else:
+                self._measured = measure(p.grains, photo.image.size, p.roi, p.calibration)
         except ValueError as error:
             self.analysis = None
+            self._measured = None
             self.notice(str(error))
         if p.calibration:
             calibration = p.calibration
@@ -764,14 +932,15 @@ class MainWindow(
         else:
             self.scale_value.setText("未标定 · 像素单位")
         if self.analysis:
-            summary = self.analysis.summary
+            summary = self._measured.summary
+            self.hist_title.setText("等效圆直径 · 全部分割（含待复核）" if self.analysis.summary.pending_count else "等效圆直径分布")
             self.roi_value.setText(f"{'圈定区域' if p.roi else '全图'}  {display(summary.roi_area)} {summary.unit}²")
             values = {"complete": str(summary.complete_count), "edge": str(summary.edge_count),
-                      "fraction": f"{summary.area_fraction:.2%}", "pending": str(summary.pending_count)}
+                      "fraction": f"{summary.area_fraction:.2%}", "pending": str(self.analysis.summary.pending_count)}
             for key, value in values.items():
                 self.metrics[key].setText(value)
             self.histogram.set_data(
-                [m.equivalent_diameter for m in self.analysis.measurements
+                [m.equivalent_diameter for m in self._measured.measurements
                  if m.status == "complete" and m.equivalent_diameter is not None],
                 summary.unit,
             )
@@ -781,12 +950,16 @@ class MainWindow(
                 widget.setText("—")
             self.histogram.set_data([], "px")
         self._render_table()
+        self._update_result_state()
 
     def _render_table(self):
         self._render_review_rows()
         self._refresh_details()
 
     def _select(self, grain_id):
+        if grain_id:
+            self._show_annotations()
+            self.inspector.verticalScrollBar().setValue(0)
         self.selection = grain_id
         self.canvas.set_selected(grain_id)
         self._select_review_row(grain_id)
@@ -796,24 +969,32 @@ class MainWindow(
         self.selection = self._review_focus_id()
         self.canvas.set_selected(self.selection)
         self._refresh_details()
+        if self.selection:
+            self._show_annotations()
 
     def _refresh_details(self):
-        measurement = next((m for m in self.analysis.measurements if m.grain_id == self.selection), None) if self.analysis else None
-        self.confirm_btn.setEnabled(bool(measurement and measurement.status == "pending"))
-        self.delete_btn.setEnabled(bool(self.selection))
-        self.review_button.setEnabled(self._review_grain() is not None)
+        grain = self._review_grain()
+        measurement = next((m for m in self._measured.measurements if m.grain_id == self.selection), None) if self._measured else None
+        self.confirm_btn.setEnabled(bool(grain and not grain.confirmed))
+        for widget in (self.delete_btn, self.review_button, self.redraw_btn, self.split_btn, self.focus_btn, self.category_btn):
+            widget.setEnabled(grain is not None)
+        self.merge_btn.setEnabled(bool(grain and len(self.project.grains) > 1))
         self._sync_review_marks()
-        if not measurement:
-            self.grain_detail.setText("从图像或表中选择颗粒查看测量值。")
-        elif measurement.status == "pending":
-            self.grain_detail.setText(f"{measurement.grain_id} · 待复核。确认后参与统计。")
-        else:
-            unit = self.analysis.summary.unit
-            self.grain_detail.setText(
-                f"{measurement.grain_id}  ·  {STATUSES[measurement.status]}\n"
-                f"长 / 短轴 {display(measurement.major)} / {display(measurement.minor)} {unit}   "
-                f"方向 {display(measurement.angle_deg)}°"
-            )
+        if not grain:
+            self.grain_detail.setText("点击图中任意颗粒，查看面积、轴长和类别。\n可直接调整顶点或重新圈定。")
+            return
+        text = f"{grain.id}  ·  {grain.category}  ·  {'已确认' if grain.confirmed else '待复核'}"
+        if measurement:
+            m, unit = measurement, self._measured.summary.unit
+            text += f"  ·  {STATUSES[m.status]}"
+            if m.area is not None:
+                text += f"\n面积 {m.area:.6g} {unit}²   ·   中心 ({m.centroid_x_px:.1f}, {m.centroid_y_px:.1f}) px"
+            if m.major:
+                text += (f"\n长轴 {display(m.major)}   短轴 {display(m.minor)}   等效径 {display(m.equivalent_diameter)} {unit}"
+                         f"\n宽 / 长 {display(m.minor / m.major)}   ·   方位 {display(m.angle_deg)}°")
+            elif m.status == "edge":
+                text += "\n触边颗粒仅计区内面积，不计入 CSD。"
+        self.grain_detail.setText(text)
 
     def save_current(self, checked=False, save_as=False):
         if not self.project:
@@ -821,7 +1002,8 @@ class MainWindow(
         self._metadata_edited()
         path = self.project_path
         if path is None or save_as:
-            name, _ = QFileDialog.getSaveFileName(self, "保存 PetroContour 项目", f"{self.project.specimen}.pcproj", "PetroContour 项目 (*.pcproj)")
+            suggested = self.photo.path.with_suffix(".pcproj") if not self._is_demo else Path("橄榄玄武岩示例.pcproj")
+            name, _ = QFileDialog.getSaveFileName(self, "保存 PetroContour 工程", str(suggested), "PetroContour 工程 (*.pcproj)")
             if not name:
                 return False
             path = self._destination(name, ".pcproj")

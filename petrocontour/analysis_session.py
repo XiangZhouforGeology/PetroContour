@@ -1,0 +1,137 @@
+"""One calculation contract for the editable project, the result viewer and exports."""
+
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+import math
+
+import numpy as np
+
+from . import __version__
+from .core import Analysis, Grain, analyze
+from .csd import _planes, _profile_factors, calculate_csd, fit_shape, normalized_shape, shape_stability
+from .csd_inputs import from_analysis
+from .project import Project
+
+
+@dataclass(frozen=True)
+class Results:
+    project: Project
+    grains: tuple[Grain, ...]
+    analysis: Analysis
+    rows: list
+    metadata: dict
+    note: str
+
+
+def scoped_grains(project):
+    selected = set(project.options.categories)
+    return tuple(g for g in project.grains if (not selected or g.category in selected)
+                 and (not project.options.confirmed_only or g.confirmed))
+
+
+def measure(grains, size, roi, calibration):
+    # Review status belongs to the project. Inclusion here is an explicit calculation choice.
+    return analyze(*size, (g if g.confirmed else replace(g, confirmed=True) for g in grains), roi, calibration)
+
+
+def _profile(axes, observed):
+    short, inter, long = normalized_shape(axes)
+    height, _, ratios = _profile_factors((short, inter, long), _planes(1024))
+    distribution = np.histogram(ratios, bins=25, range=(0, 1), weights=height)[0] / height.sum()
+    variance = np.sum((observed - observed.mean()) ** 2)
+    return {
+        "axes": [1.0, inter / short, long / short], "s_i": short / inter, "i_l": inter / long,
+        "frequency": distribution.tolist(),
+        "frequency_r_squared": float(1 - np.sum((observed - distribution) ** 2) / variance)
+        if variance > 1e-14 else None,
+    }
+
+
+def shape_report(measurements, axes=()):
+    complete = [m for m in measurements if m.status == "complete"]
+    if not complete:
+        return None
+    ratios = np.array([m.minor / m.major for m in complete])
+    best, candidates = fit_shape(ratios)
+    observed, edges = np.histogram(ratios, bins=25, range=(0, 1))
+    frequencies = observed / len(ratios)
+    profiles = [dict(_profile(c["axes_short_intermediate_long"], frequencies), distance=c["cdf_distance"])
+                for c in candidates]
+    return {
+        "n": len(complete), "observed": frequencies.tolist(), "edges": edges.tolist(),
+        "applied": _profile(axes or best, frequencies), "fixed": bool(axes),
+        "candidates": profiles, "ranking": "ascending maximum CDF distance, 101 thresholds",
+        "frequency_score": "1 - SSE/SST in 25 uniform minor/major bins (undefined for flat frequencies)",
+        "orientation_samples": 1024,
+        "stability": shape_stability(ratios), "resampling": {"seed": 2741, "draws": 256, "unit": "section"},
+    }
+
+
+def _size_groups(measurements, scale):
+    # Independent population fits for up to four contiguous size ranges. Ties stay together.
+    complete = [m for m in measurements if m.status == "complete"]
+    if not complete:
+        return []
+    lengths = np.array([m.major for m in complete])
+    limits = np.unique(np.quantile(lengths, [0.25, 0.5, 0.75], method="higher"))
+    groups = []
+    for indexes in np.split(np.argsort(lengths), np.unique(np.searchsorted(np.sort(lengths), limits))):
+        if len(indexes) == 0:
+            continue
+        best, top = fit_shape([complete[i].minor / complete[i].major for i in indexes])
+        groups.append({"min_major": float(lengths[indexes].min()), "max_major": float(lengths[indexes].max()),
+                       "unit": scale, "n": len(indexes), "axes": [v / best[0] for v in best],
+                       "s_i": best[0] / best[1], "i_l": best[1] / best[2], "distance": top[0]["cdf_distance"]})
+    return groups
+
+
+def compute_results(project, size):
+    project = replace(project, grains=list(project.grains))
+    grains = scoped_grains(project)
+    if not grains:
+        raise ValueError("当前范围没有颗粒。请选择有颗粒的类别，或取消“仅已确认”。")
+    analysis = measure(grains, size, project.roi, project.calibration)
+    summary = analysis.summary
+    unreviewed = sum(not g.confirmed for g in grains)
+    options = project.options
+    sample = analysis.measurements
+    note = ""
+    warnings = []
+    if unreviewed:
+        warnings.append(f"试算含 {unreviewed} 个待复核轮廓。颗粒边界及类别仍需核对。")
+    if not math.isclose(sum(m.area or 0 for m in analysis.measurements), summary.target_area, rel_tol=1e-10):
+        warnings.append("存在重叠轮廓。面积占比按并集统计，粒径按轮廓计数，请检查重复颗粒。")
+    if len({g.category for g in grains}) > 1:
+        warnings.append("所选多个类别合并为一个总体拟合，混合晶形可能影响校正。")
+    rows, metadata = [], {}
+    if not summary.complete_count:
+        note = "没有完整颗粒。触边颗粒只计区内面积，请检查分析区或分割。"
+    elif not project.calibration:
+        note = "尚未标定。可查看像素测量和轴比，请返回原图标定实际长度后计算 CSD。"
+    else:
+        try:
+            data = from_analysis(analysis, name=project.specimen or project.image_path.stem)
+            data = replace(data, source=project.image_path.name, warnings=())
+            rows, metadata = calculate_csd(data, shape=options.axes or "auto", bins_per_decade=options.bins,
+                                           edges=options.edges or None)
+            if options.edges:
+                included = {g.grain_id for g in data.grains if options.edges[0] <= g.major_mm <= options.edges[-1]}
+                sample = [m for m in sample if m.grain_id in included]
+        except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
+            note = f"本次 CSD 未生成。{exc}"
+    volume = metadata.get("total_modeled_volume_fraction")
+    shape = shape_report(sample, options.axes)
+    populations = _size_groups(sample, summary.unit)
+    metadata.update(
+        petrocontour_version=__version__,
+        input={"kind": "project", "name": project.image_path.name, "sha256": project.sha256,
+               "photo_dimensions_px": list(size), "segmentation": project.segmentation,
+               "calibration": asdict(project.calibration) if project.calibration else None},
+        options=asdict(options), categories=dict(Counter(g.category for g in grains)),
+        pending_in_scope=unreviewed, excluded_by_scope=len(project.grains) - len(grains),
+        area_fraction=summary.area_fraction, summary=asdict(summary),
+        volume_minus_area_pp=(volume - summary.area_fraction) * 100 if volume is not None else None,
+        shape_report=shape, size_groups=populations,
+        warnings=warnings + metadata.get("warnings", []), csd_unavailable=note,
+    )
+    return Results(project, grains, analysis, rows, metadata, note)

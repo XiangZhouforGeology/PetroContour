@@ -41,10 +41,24 @@ QComboBox QAbstractItemView { background: #172621; selection-background-color: #
 QCheckBox { color: #a9bfb6; spacing: 7px; }
 QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #5e8375; border-radius: 3px; background: #172721; }
 QCheckBox::indicator:checked { background: #91d5bf; border: 1px solid #abecd6; }
-QTableWidget { background: #182622; alternate-background-color: #1d2d28; border: 1px solid #355148;
+QLabel#detail { background: #10201c; border: 1px solid #36594e; border-radius: 6px;
+  padding: 9px; color: #b8efda; font-size: 12px; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: #111918; border: none; }
+QScrollArea#inspectorScroll, QFrame#overview { background: #17221f; }
+QTabWidget::pane { border: 1px solid #38534a; border-radius: 6px; background: #15231f; }
+QTabBar::tab { background: #1b3029; color: #adc9bf; border-bottom: 2px solid #28453b;
+  min-height: 25px; padding: 5px 12px; }
+QTabBar::tab:selected { background: #28463d; border-bottom: 2px solid #99dfc5; color: #edfff6; }
+QListWidget { background: #13201c; border: 1px solid #334f43; border-radius: 5px; }
+QListWidget::item { padding: 6px 2px; }
+QListWidget::item:selected { background: #2d4940; }
+QTableView { background: #182622; alternate-background-color: #1d2d28; border: 1px solid #355148;
   border-radius: 5px; gridline-color: #314842; outline: 0; }
-QTableWidget::item { padding: 3px 5px; }
-QTableWidget::item:selected { background: #36594e; color: #f1fff8; }
+QTableView::item { padding: 3px 5px; }
+QTableView::item:selected { background: #36594e; color: #f1fff8; }
+QScrollBar:horizontal { background: #172320; height: 13px; margin: 0; }
+QScrollBar::handle:horizontal { background: #49675d; min-width: 24px; border-radius: 4px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QHeaderView::section { background: #22352f; color: #bcd6ca; padding: 6px; border: 0; border-bottom: 1px solid #3d5b51; }
 QScrollBar:vertical { background: #172320; width: 9px; margin: 0; }
 QScrollBar::handle:vertical { background: #49675d; min-height: 20px; border-radius: 4px; }

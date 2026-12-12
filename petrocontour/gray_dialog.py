@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QObject, QPointF, QRectF, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
@@ -181,8 +181,7 @@ class _GrayCanvas(AnnotationCanvas):
             painter.drawEllipse(QPointF(marker.x + 0.5, marker.y + 0.5), radius, radius)
 
 
-class _Worker(QObject):
-    finished = Signal()
+class _Worker(QThread):
     ready = Signal(int, object)
     failed = Signal(int, str)
 
@@ -202,18 +201,17 @@ class _Worker(QObject):
             self.failed.emit(self.revision, str(error) or type(error).__name__)
         else:
             self.ready.emit(self.revision, result)
-        finally:
-            self.finished.emit()
 
 
 class GraySamplingDialog(QDialog):
-    def __init__(self, photo, roi=None, parent=None):
+    def __init__(self, photo, roi=None, parent=None, *, apply=None):
         super().__init__(parent)
         self.setWindowTitle("灰度取样识别")
         self.resize(1060, 690)
         self.setMinimumSize(790, 620)
         self.photo = photo
         self.roi = roi
+        self._apply = apply
         self.pixels = open_gray(photo.path)
         if self.pixels.shape != (photo.height, photo.width):
             raise ValueError("原图灰度尺寸与工作台的定向图像不一致，请重新加载。")
@@ -232,7 +230,6 @@ class GraySamplingDialog(QDialog):
         self.result = None
         self.exported_path = None
         self._thread = None
-        self._worker = None
         self._revision = 0
         self._running_revision = 0
         self._closing = False
@@ -318,6 +315,7 @@ class GraySamplingDialog(QDialog):
         self.tolerance.valueChanged.connect(self._queue)
         self.minimum = QSpinBox()
         self.minimum.setRange(1, min(self.photo.width * self.photo.height, 2_147_483_647))
+        self.minimum.setValue(20 if self.pixels.size >= 100_000 else 1)
         self.minimum.valueChanged.connect(self._queue)
         self.scope = QComboBox()
         self.scope.addItem("全部色阶并集", "all")
@@ -325,7 +323,7 @@ class GraySamplingDialog(QDialog):
         self.scope.currentIndexChanged.connect(self._update_preview)
         options.addRow("± 灰度容差", self.tolerance)
         options.addRow("最小连通区 (px)", self.minimum)
-        options.addRow("预览与导出", self.scope)
+        options.addRow("应用范围", self.scope)
         panel.addLayout(options)
         area = _label("识别范围：项目有效区" if self.roi is not None else "识别范围：整张图像")
         panel.addWidget(area)
@@ -335,6 +333,9 @@ class GraySamplingDialog(QDialog):
         )
         note.setWordWrap(True)
         panel.addWidget(note)
+        guide = _label("生成颗粒时逐类过滤最小面积。二值导出按所有已匹配像素连通。")
+        guide.setWordWrap(True)
+        panel.addWidget(guide)
         split.addWidget(inspector)
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 1)
@@ -347,11 +348,41 @@ class GraySamplingDialog(QDialog):
         close = QPushButton("关闭")
         close.clicked.connect(self.reject)
         footer.addWidget(close)
-        self.export = QPushButton("导出二值 PNG…", objectName="primary")
+        self.export = QPushButton("导出二值 PNG…")
         self.export.clicked.connect(self._export)
         footer.addWidget(self.export)
+        self.apply_grains = QPushButton("生成可复核颗粒", objectName="primary")
+        self.apply_grains.setToolTip("按每个灰度类别分别连通，分别应用最小面积。将所选范围带回当前工程。")
+        self.apply_grains.clicked.connect(self._use_samples)
+        footer.addWidget(self.apply_grains)
         layout.addLayout(footer)
         self._update_preview()
+
+    def _use_samples(self):
+        if self.result is not None and self._thread is None and (self._apply is None or self._apply(self)):
+            self.accept()
+
+    def restore_samples(self, settings):
+        if settings.get("source") != "samples":
+            return
+        try:
+            levels, points = settings["levels"], settings["points"]
+            if not 0 < len(levels) == len(points) <= _MAX_SAMPLES:
+                return
+            samples = [_Sample(float(v), int(x), int(y)) for v, (x, y) in zip(levels, points)]
+            if any(not math.isfinite(s.level) or not 0 <= s.x < self.photo.width
+                   or not 0 <= s.y < self.photo.height for s in samples):
+                return
+            self.tolerance.setValue(float(settings["tolerance"]))
+            self.minimum.setValue(int(settings["min_area_px"]))
+            selected = settings.get("selected")
+            if selected is not None and (type(selected) is not int or not 0 <= selected < len(samples)):
+                return
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return
+        self.samples = samples
+        self.scope.setCurrentIndex(int(selected is not None))
+        self._queue(selection=selected or 0)
 
     def _cursor(self, point):
         if point is None:
@@ -452,18 +483,13 @@ class GraySamplingDialog(QDialog):
         if self._thread is not None or not self.samples or self._closing:
             return
         self._running_revision = self._revision
-        self._thread = QThread(self)
-        self._worker = _Worker(
+        self._thread = _Worker(
             self._revision, self.pixels, tuple(sample.level for sample in self.samples),
             self.tolerance.value(), self.roi, self.minimum.value(),
         )
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.ready.connect(self._ready)
-        self._worker.failed.connect(self._failed)
-        self._worker.finished.connect(self._thread.quit)
-        self._thread.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._idle)
+        self._thread.ready.connect(self._ready)
+        self._thread.failed.connect(self._failed)
+        self._thread.finished.connect(self._idle, Qt.ConnectionType.QueuedConnection)
         self._thread.start()
 
     @Slot(int, object)
@@ -479,15 +505,17 @@ class GraySamplingDialog(QDialog):
 
     @Slot()
     def _idle(self):
-        self._worker = None
+        self._thread.wait()
         self._thread.deleteLater()
         self._thread = None
+        self._update_preview()
         if self._closing:
             super().reject()
         elif self.samples and self._running_revision != self._revision:
             self._timer.start()
 
     def _update_preview(self, *_):
+        self.apply_grains.setEnabled(False)
         row = self.table.currentRow()
         has_selection = 0 <= row < len(self.samples)
         self.delete_button.setEnabled(has_selection)
@@ -508,6 +536,7 @@ class GraySamplingDialog(QDialog):
         percent = count * 100 / self.result.roi_pixels
         self.status.setText(f"匹配 {count:,} px / {self.result.roi_pixels:,} px   ·   {percent:.2f}%")
         self.export.setEnabled(count > 0)
+        self.apply_grains.setEnabled(count > 0 and self._thread is None and not self._closing)
 
     def _export(self):
         if self.result is None or not self.export.isEnabled():
@@ -547,6 +576,7 @@ class GraySamplingDialog(QDialog):
             self.status.setText("灰度处理即将结束…")
 
     def closeEvent(self, event):
+        self._timer.stop()
         if self._thread is not None:
             event.ignore()
             self.reject()

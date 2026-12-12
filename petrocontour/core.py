@@ -81,12 +81,15 @@ class Grain:
     confirmed: bool = True
     review_flagged: bool = False
     review_note: str = ""
+    category: str = "未分类"
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("A grain needs a nonempty identifier.")
         if type(self.review_flagged) is not bool or not isinstance(self.review_note, str):
             raise ValueError("Invalid particle review metadata.")
+        if not isinstance(self.category, str) or not self.category.strip() or len(self.category) > 80:
+            raise ValueError("颗粒类别需要 1 到 80 个字符。")
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,23 @@ class Analysis:
 def _fill(points: Sequence[Point], x: int, y: int, w: int, h: int) -> np.ndarray:
     """Fill by the even-odd rule, sampling each pixel at its center."""
     crossings = np.zeros((h, w + 1), dtype=np.uint8)
+    if len(points) >= 16:
+        # Batch all vertical runs of pixel-traced polygons. Clipped and
+        # repeated crossings must still cancel in the even-odd fill.
+        px, py = np.asarray(points).T
+        nx, ny = np.roll(px, -1), np.roll(py, -1)
+        if np.all((px == nx) | (py == ny)):
+            edges = np.ceil(np.clip(py - y - 0.5, 0, h)).astype(np.intp)
+            ends = np.roll(edges, -1)
+            lengths = np.abs(ends - edges)
+            offsets = lengths.cumsum() - lengths
+            if lengths.sum() <= 2_000_000:
+                rows = np.repeat(np.minimum(edges, ends) - offsets, lengths) + np.arange(lengths.sum())
+                columns = np.ceil(np.clip(px - x - 0.5, 0, w)).astype(np.intp)
+                np.bitwise_xor.at(crossings, (rows, np.repeat(columns, lengths)), 1)
+                values = crossings[:, :-1]
+                np.bitwise_xor.accumulate(values, axis=1, out=values)
+                return values.view(np.bool_)
     for start, end in zip(points, (*points[1:], points[0])):
         if start[1] == end[1]:
             continue
@@ -180,7 +200,19 @@ def _mask(polygon: Polygon, w: int, h: int) -> tuple[int, int, np.ndarray]:
         return x, y, np.zeros((0, 0), dtype=np.bool_)
     result = _fill(polygon.points, x, y, right - x, bottom - y)
     for hole in polygon.holes:
-        result &= ~_fill(hole, x, y, right - x, bottom - y)
+        # A large connected phase can contain thousands of small voids.
+        hx, hy = zip(*hole)
+        if (len(hole) == 4 and len(set(hole)) == 4 and len(set(hx)) == len(set(hy)) == 2
+                and all(a[0] == b[0] or a[1] == b[1] for a, b in zip(hole, (*hole[1:], hole[0])))):
+            left, end = max(x, math.ceil(min(hx) - 0.5)), min(right, math.ceil(max(hx) - 0.5))
+            top, base = max(y, math.ceil(min(hy) - 0.5)), min(bottom, math.ceil(max(hy) - 0.5))
+            if left < end and top < base:
+                result[top-y:base-y, left-x:end-x] = False
+            continue
+        left, top = max(x, math.floor(min(hx))), max(y, math.floor(min(hy)))
+        end, base = min(right, math.ceil(max(hx))), min(bottom, math.ceil(max(hy)))
+        if left < end and top < base:
+            result[top-y:base-y, left-x:end-x] &= ~_fill(hole, left, top, end-left, base-top)
     return x, y, result
 
 

@@ -131,6 +131,9 @@ class ReviewQueueMixin:
 
     def _review_measurements(self):
         measurements = self.analysis.measurements if self.analysis else ()
+        if getattr(self, "_measured", None) and self._measured is not self.analysis:
+            measurements = [replace(actual, status="pending") if entry.status == "pending" else entry
+                            for entry, actual in zip(measurements, self._measured.measurements)]
         status = self.review_status.currentData()
         query = self.review_search.text().strip().casefold()
         flag_action = getattr(self, "review_flag_filter", None)

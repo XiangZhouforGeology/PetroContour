@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from PySide6.QtWidgets import QDialog, QListWidget
 
 from .core import Calibration, Grain, Polygon
+from .project import ResultOptions
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,8 @@ class _Snapshot:
     calibration_line: tuple | None
     next_id: int
     selected: str | None
+    options: ResultOptions
+    segmentation: dict
 
 
 @dataclass(frozen=True)
@@ -26,9 +29,12 @@ class _Revision:
 class ReviewHistoryMixin:
     def _snapshot(self):
         p = self.project
-        return _Snapshot(p.roi, tuple(p.grains), p.calibration, p.calibration_line, p.next_id, self.selection)
+        return _Snapshot(p.roi, tuple(p.grains), p.calibration, p.calibration_line, p.next_id, self.selection,
+                         p.options, p.segmentation)
 
     def _record_revision(self, title="修改轮廓或分析设置"):
+        self._last_result = None
+        self._update_result_state()
         self.history.append(_Revision(title, self._snapshot()))
         del self.history[:-40]
         self.redo_history.clear()
@@ -41,6 +47,7 @@ class ReviewHistoryMixin:
         p.roi, p.grains = state.roi, list(state.grains)
         p.calibration, p.calibration_line, p.next_id = state.calibration, state.calibration_line, state.next_id
         self.selection = state.selected
+        p.options, p.segmentation = state.options, state.segmentation
 
     def _sync_history_controls(self):
         self.undo_btn.setEnabled(bool(self.history))

@@ -8,7 +8,8 @@ import math
 from pathlib import Path
 
 from . import __version__
-from .core import Calibration, Polygon, analyze, draw_overlay, open_image
+from .core import Calibration, Polygon, _spreadsheet_text, draw_overlay, open_image
+from .analysis_session import measure, scoped_grains
 from .csd import calculate_csd, normalized_shape
 from .csd_export import write_csd_outputs
 from .csd_inputs import from_analysis, load_csd, load_mask, load_table
@@ -61,13 +62,13 @@ def _write_grains(path, grains):
         writer = csv.writer(file)
         writer.writerow(("grain_id", "major_mm", "minor_mm", "area_mm2"))
         for grain in grains:
-            writer.writerow((grain.grain_id, grain.major_mm, grain.minor_mm, grain.area_mm2))
+            writer.writerow((_spreadsheet_text(grain.grain_id), grain.major_mm, grain.minor_mm, grain.area_mm2))
 
 
 def run_csd_job(
     source, output_dir, *, kind="auto", unit=None, effective_area=None, area_unit=None,
     mm_per_pixel=None, roi_path=None, labelled=False, whole_frame=False, segmentation=None,
-    shape="auto", edges=None, bins_per_decade=4, bootstrap=256, summary_path=None, dataset=None, invert=False,
+    shape=None, edges=None, bins_per_decade=None, bootstrap=256, summary_path=None, dataset=None, invert=False,
 ):
     source = Path(source)
     output_dir = Path(output_dir)
@@ -101,7 +102,15 @@ def run_csd_job(
             raise ValueError("已有项目的图像尺寸与原图不一致。")
         if project.sha256 and project.sha256 != photo_sha256(photo.path):
             raise ValueError("已有项目的图像校验未通过。")
-        analysis = analyze(photo.width, photo.height, project.grains, project.roi, project.calibration)
+        grains = scoped_grains(project)
+        analysis = measure(grains, photo.image.size, project.roi, project.calibration)
+        if shape is None:
+            shape = project.options.axes or "auto"
+        if bins_per_decade is None and edges is None:
+            bins_per_decade = project.options.bins
+            edges = project.options.edges or None
+        input_notes.update(options=asdict(project.options), segmentation=project.segmentation,
+                           pending_in_scope=sum(not g.confirmed for g in grains))
         data = from_analysis(analysis, name=project.specimen or source.stem)
         data = replace(data, source=source.name)
         input_notes.update(photo_dimensions_px=list(photo.image.size), region="project ROI")
@@ -125,7 +134,9 @@ def run_csd_job(
     else:
         raise ValueError("请选择岩相图像、二值/标签掩膜、测量表、.csd 或 .pcproj 项目。")
 
-    shape_mode = shape
+    shape_mode = "auto" if shape is None else shape
+    if bins_per_decade is None:
+        bins_per_decade = 4
     if isinstance(shape, str) and shape == "source":
         if data.shape is None:
             raise ValueError("来源未记录三轴比。可选自动估算或显式输入短轴:中轴:长轴。")
@@ -174,9 +185,9 @@ def main(argv=None):
     parser.add_argument("--min-area-px", type=int, default=20)
     parser.add_argument("--max-area-px", type=int)
     parser.add_argument("--median", type=int, default=1)
-    parser.add_argument("--shape", default="auto", help="auto, sphere, source or S:I:L for the ellipsoid model")
+    parser.add_argument("--shape", help="auto, sphere, source or S:I:L for the ellipsoid model")
     parser.add_argument("--edges", type=_number_list, help="explicit comma-separated bin boundaries in mm")
-    parser.add_argument("--bins-per-decade", type=int, default=4)
+    parser.add_argument("--bins-per-decade", type=int)
     parser.add_argument("--bootstrap", type=int, default=256)
     args = vars(parser.parse_args(argv))
     output = args.pop("output")

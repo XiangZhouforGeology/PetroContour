@@ -27,6 +27,8 @@ class ReviewEditMixin:
         self.review_button.setText("复核操作")
         self.review_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.review_menu = QMenu(self.review_button)
+        self.review_menu.addAction("重新圈定这颗", self._start_redraw)
+        self.review_menu.addAction("设置颗粒类别…", self._assign_category)
         self.review_menu.addAction("沿线细分", self._start_review_cut)
         self.review_menu.addAction("带间隔细分…", self._configure_review_cut)
         self.review_menu.addAction("与附近颗粒合并…", self._choose_review_merge)
@@ -61,6 +63,7 @@ class ReviewEditMixin:
 
     def _start_review_cut(self, *, gap=0):
         if self._review_grain() is not None:
+            self._show_annotations()
             self._review_cut_gap = gap
             self.canvas.set_mode("review_cut")
             mode = f"切线两侧合计移除 {gap:g} px 宽的分离带。" if gap else "细分保留原颗粒的全部像素。"
@@ -97,11 +100,12 @@ class ReviewEditMixin:
         dialog, form = self._form(f"合并颗粒 {grain.id}")
         targets = QComboBox()
         for distance, candidate in ordered[:20]:
-            targets.addItem(f"{candidate.id}  ·  外框间距 {distance:.1f} px", candidate.id)
+            targets.addItem(f"{candidate.id} · {candidate.category} · 外框间距 {distance:.1f} px", candidate.id)
         form.addRow("附近颗粒", targets)
         gap = QSpinBox(minimum=0, maximum=50, value=0)
         gap.setToolTip("允许填补的最多间隔像素。设为 0 时只合并接触或重叠的颗粒。")
         form.addRow("桥接上限（px）", gap)
+        form.addRow(f"合并后沿用 {grain.id} 的类别和编号")
         if dialog.exec() == QDialog.DialogCode.Accepted:
             partner = next(g for g in self.project.grains if g.id == targets.currentData())
             self._apply_review_merge(grain, partner, max_gap=gap.value())
@@ -123,6 +127,7 @@ class ReviewEditMixin:
 
     def _start_review_hole(self):
         if self._review_grain() is not None:
+            self._show_annotations()
             self.canvas.set_mode("review_hole")
             self.mode_hint.setText("点击描绘颗粒内部孔洞，双击或按 Enter 闭合。")
 
@@ -216,7 +221,7 @@ class ReviewEditMixin:
             for grain in project.grains if grain.id == lead.id or grain.id not in removed_ids
         ]
         for polygon in polygons[1:]:
-            project.add_grain(polygon, confirmed=False)
+            project.add_grain(polygon, confirmed=False, category=lead.category)
         self.selection = lead.id
         self.set_mode("select")
         self._refresh_annotations()

@@ -1,6 +1,7 @@
 """Discrete stereological unfolding from planar sections of similar ellipsoids."""
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -49,16 +50,12 @@ def _profile_factors(shape, planes):
     return height, np.minimum(1, small ** -0.5), np.minimum(1, np.sqrt(small / large))
 
 
-def fit_shape(ratios):
-    """Fit a fixed grid of ellipsoid shapes to planar minor/major CDF."""
-    values = np.asarray(ratios, dtype=float)
-    if values.ndim != 1 or not len(values) or not np.isfinite(values).all() or (values <= 0).any() or (values > 1).any():
-        raise ValueError("估算晶体形态需要有效的逐粒短轴/长轴比。")
+@lru_cache(maxsize=1)
+def _shape_grid():
     thresholds = np.linspace(0, 1, 101)
-    observed = np.searchsorted(np.sort(values), thresholds, side="right") / len(values)
     planes = _planes(1024)
     grid = np.linspace(0.2, 1.0, 9)
-    scored = []
+    models = []
     for short_index, short in enumerate(grid):
         for inter in grid[short_index:]:
             axes = (float(short), float(inter), 1.0)
@@ -66,10 +63,42 @@ def fit_shape(ratios):
             order = np.argsort(aspect)
             cdf = np.r_[0.0, np.cumsum(height[order]) / height.sum()]
             model = cdf[np.searchsorted(aspect[order], thresholds, side="right")]
-            scored.append((float(np.max(np.abs(model - observed))), -short, -inter, axes))
-    scored.sort()
-    top = [{"axes_short_intermediate_long": row[-1], "cdf_distance": row[0]} for row in scored[:5]]
-    return scored[0][-1], top
+            models.append((axes, model))
+    # Reverse lexicographic order preserves the original, deterministic tie break.
+    axes, curves = zip(*reversed(models))
+    return thresholds, axes, np.asarray(curves)
+
+
+def fit_shape(ratios):
+    """Fit a fixed grid of ellipsoid shapes to planar minor/major CDF."""
+    values = np.asarray(ratios, dtype=float)
+    if values.ndim != 1 or not len(values) or not np.isfinite(values).all() or (values <= 0).any() or (values > 1).any():
+        raise ValueError("估算晶体形态需要有效的逐粒短轴/长轴比。")
+    thresholds, axes, curves = _shape_grid()
+    observed = np.searchsorted(np.sort(values), thresholds, side="right") / len(values)
+    scores = np.max(np.abs(curves - observed), axis=1)
+    order = np.argsort(scores, kind="stable")
+    top = [{"axes_short_intermediate_long": axes[i], "cdf_distance": float(scores[i])} for i in order[:5]]
+    return axes[order[0]], top
+
+
+def shape_stability(ratios):
+    """Refit resampled empirical CDFs on the same grid. Counts are sufficient statistics."""
+    thresholds, axes, curves = _shape_grid()
+    counts = np.diff(np.r_[0, np.searchsorted(np.sort(ratios), thresholds, side="right")])
+    if counts.sum() != len(ratios) or len(ratios) < 2:
+        return []
+    draws = np.random.default_rng(2741).multinomial(len(ratios), counts / len(ratios), size=256)
+    samples = draws.cumsum(axis=1) / len(ratios)
+    distance = np.max(np.abs(curves[None, :, :] - samples[:, None, :]), axis=2)
+    wins = np.bincount(np.argmin(distance, axis=1), minlength=len(axes))
+    summary = []
+    for i in np.argsort(-wins, kind="stable"):
+        if wins[i]:
+            s, mid, long = axes[i]
+            summary.append({"axes": [1.0, mid/s, long/s], "s_i": s/mid, "i_l": mid/long,
+                            "wins": int(wins[i]), "fraction": float(wins[i] / len(draws))})
+    return summary
 
 
 def _primitive(diameter, limit):

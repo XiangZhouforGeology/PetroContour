@@ -44,6 +44,8 @@ def _xy(point: QPointF) -> Point:
 
 
 def _ring(points) -> Ring:
+    if isinstance(points, tuple) and all(isinstance(p, tuple) for p in points):
+        return points
     return tuple((float(x), float(y)) for x, y in points)
 
 
@@ -100,8 +102,9 @@ class AnnotationCanvas(QWidget):
     cursor_changed = Signal(object)
     image_open_requested = Signal()
     image_file_dropped = Signal(str)
+    drawing_cancelled = Signal()
 
-    _POLYGON_MODES = {"roi", "grain", "review_hole"}
+    _POLYGON_MODES = {"roi", "grain", "review_hole", "redraw"}
     _MODES = {"select", "pan", "calibrate", "review_cut", *_POLYGON_MODES}
     _HINTS = {
         "pan": "拖动平移 · 滚轮缩放",
@@ -110,6 +113,7 @@ class AnnotationCanvas(QWidget):
         "calibrate": "依次点击标尺两端",
         "review_cut": "依次点击分割线两端",
         "review_hole": "沿孔洞描边 · 双击 / Enter 闭合",
+        "redraw": "圈定新边界 · Enter 替换 · Esc 保留原轮廓",
     }
 
     def __init__(self, parent: QWidget | None = None):
@@ -137,6 +141,8 @@ class AnnotationCanvas(QWidget):
         self._grains: dict[object, _Grain] = {}
         self._selected: object = None
         self._show_labels = True
+        self._layer = "overlay"
+        self._colors = {}
         self._show_unselected = True
         self._show_fills = True
         self._show_roi = True
@@ -186,15 +192,32 @@ class AnnotationCanvas(QWidget):
     def clear_image(self) -> None:
         self.set_image(None)
 
+    def show_subset(self, source, identifiers):
+        """Share immutable paths and image data for a modal calculation preview."""
+        self._image = source._image
+        self._preview = source._preview
+        self._image_rect = source._image_rect
+        self._roi = source._roi
+        self._grains = {key: source._grains[key] for key in identifiers if key in source._grains}
+        self._colors = source._colors
+        self._show_labels = False
+        self.setAcceptDrops(False)
+        self.fit_image()
+
     def set_annotations(self, roi, grains, calibration_line=None, *, roi_holes=()) -> None:
         """Refresh polygon overlays from owner-supplied coordinate sequences."""
         self._roi = _path(_ring(roi), tuple(_ring(hole) for hole in roi_holes)) if roi is not None else QPainterPath()
-        self._grains = {}
+        previous, self._grains = self._grains, {}
         for identifier, exterior, *extra in grains:
             exterior = _ring(exterior)
             holes = tuple(_ring(hole) for hole in extra[0]) if extra and extra[0] else ()
             confirmed = extra[1] if len(extra) > 1 else True
-            self._grains[identifier] = _Grain(identifier, exterior, holes, _path(exterior, holes), confirmed)
+            cached = previous.get(identifier)
+            if cached and cached.exterior == exterior and cached.holes == holes:
+                path = cached.path
+            else:
+                path = _path(exterior, holes)
+            self._grains[identifier] = _Grain(identifier, exterior, holes, path, confirmed)
         self._calibration = (
             _ring(calibration_line) if calibration_line is not None else None
         )
@@ -219,6 +242,14 @@ class AnnotationCanvas(QWidget):
 
     def set_show_labels(self, enabled: bool) -> None:
         self._show_labels = enabled
+        self.update()
+
+    def set_layer(self, mode):
+        self._layer = mode
+        self.update()
+
+    def set_colors(self, colors):
+        self._colors = {key: QColor(color) for key, color in colors.items()}
         self.update()
 
     def set_unselected_visible(self, enabled: bool) -> None:
@@ -365,7 +396,12 @@ class AnnotationCanvas(QWidget):
         path = grain.path
         if selected and self._edit is not None and self._edit[0] == grain.identifier:
             path = _path(tuple(self._edit[2]), grain.holes)
-        tint = _MINT if grain.confirmed else QColor("#C7ACFA")
+        tint = self._colors.get(grain.identifier, _MINT if grain.confirmed else QColor("#C7ACFA"))
+        if self._layer == "mask":
+            painter.setPen(self._outline(_WHITE if selected else _BACKGROUND, 2 if selected else 0.7))
+            painter.setBrush(tint.lighter(135) if selected else tint)
+            painter.drawPath(path)
+            return
         painter.setPen(self._outline(_WHITE if selected else tint, 2.4 if selected else 1.55, not grain.confirmed))
         painter.setBrush(_rgba(tint, 51 if selected else 27) if self._show_fills else Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
@@ -473,7 +509,15 @@ class AnnotationCanvas(QWidget):
         painter.save()
         painter.setTransform(transform)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom < 3.0)
-        self._paint_image(painter, visible)
+        if self._layer == "mask":
+            painter.fillRect(self._image_rect, QColor("#0a1013"))
+        else:
+            self._paint_image(painter, visible)
+        if self._layer == "original" and self._mode in {"select", "pan"}:
+            painter.restore()
+            return
+        if getattr(self, "clip_to_roi", False) and not self._roi.isEmpty():
+            painter.setClipPath(self._roi)
         if self._show_roi and not self._roi.isEmpty():
             painter.setPen(self._outline(_AMBER, 2, True))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -491,8 +535,10 @@ class AnnotationCanvas(QWidget):
             self._paint_labels(painter, visible)
         if selected is not None and self._mode == "select":
             points = self._edit[2] if self._edit is not None else selected.exterior
-            for point in points:
-                self._draw_point(painter, self._to_view(point), _WHITE, 3.8)
+            step = max(1, len(points) // 250) if self._zoom < 3 else 1
+            for point in points[::step]:
+                if visible.contains(QPointF(*point)):
+                    self._draw_point(painter, self._to_view(point), _WHITE, 3.8 if len(points) < 50 else 2.3)
         if self._show_calibration and self._calibration is not None:
             self._line(painter, self._calibration)
         if self._draft:
@@ -535,14 +581,20 @@ class AnnotationCanvas(QWidget):
 
     def _vertex_at(self, view: QPointF) -> int | None:
         grain = self._grains.get(self._selected)
-        if grain is None:
+        if grain is None or self._layer == "original":
             return None
-        return next(
-            (i for i, point in enumerate(grain.exterior) if (self._to_view(point) - view).manhattanLength() <= 9),
-            None,
-        )
+        cursor = self._to_scene(view)
+        limit = min(7.0 / self._zoom, 0.25 * min(grain.path.boundingRect().width(), grain.path.boundingRect().height()))
+        best = None
+        for i, (x, y) in enumerate(grain.exterior):
+            distance = abs(x - cursor.x()) + abs(y - cursor.y())
+            if distance <= limit:
+                limit, best = distance, i
+        return best
 
     def _find_grain(self, scene: QPointF):
+        if getattr(self, "clip_to_roi", False) and not self._roi.isEmpty() and not self._roi.contains(scene):
+            return None
         return next(
             (
                 grain.identifier for grain in reversed(self._grains.values())
@@ -682,6 +734,7 @@ class AnnotationCanvas(QWidget):
             self._refresh_cursor()
         elif key == Qt.Key.Key_Escape:
             self.cancel_drawing()
+            self.drawing_cancelled.emit()
         elif key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
             if self._image is None:
                 self.image_open_requested.emit()

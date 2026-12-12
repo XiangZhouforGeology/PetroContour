@@ -9,6 +9,9 @@ import pytest
 from petrocontour.core import Calibration, Grain, Polygon, analyze
 from petrocontour.csd import calculate_csd
 from petrocontour.csd_inputs import CSDInput, SizeRecord, from_analysis
+from petrocontour.project import ResultOptions, load_project
+from petrocontour.analysis_session import compute_results
+from petrocontour.review_geometry import split_grain
 from scripts.imagej_measure import measure_masks
 from scripts.review_pl29 import apply_review, compare_runs
 from scripts.validate_pl29 import export_shared_masks, pair_measurements
@@ -24,6 +27,30 @@ def grain(key, polygon):
 
 def evidence(text, bounds):
     return {"evidence": text, "review_bounds": bounds, "confidence": "synthetic verification"}
+
+
+def test_reviewed_pl29_project_recomputes_after_an_area_preserving_test_split():
+    root = os.environ.get("PETROCONTOUR_PL29_REVIEW")
+    if not root or not (Path(root) / "after/PL29-full.pcproj").exists():
+        pytest.skip("Requires the private PL29 reviewed project.")
+    from dataclasses import replace
+
+    project = load_project(Path(root) / "after/PL29-full.pcproj")
+    project.options = ResultOptions(axes=(0.5, 0.6, 1))
+    baseline = compute_results(project, project.image_size)
+    assert [r["observed_count"] for r in baseline.rows] == [28, 34, 23, 261, 253, 147, 12, 1]
+    pos = next(i for i, g in enumerate(project.grains) if g.id == "P0063")
+    grain = project.grains[pos]
+    xs, ys = zip(*grain.polygon.points)
+    x = int((min(xs) + max(xs))/2)
+    a, b = split_grain(grain.polygon, (x, min(ys)-5), (x, max(ys)+5), *project.image_size)
+    project.grains[pos] = replace(grain, polygon=a, confirmed=False)
+    project.add_grain(b, confirmed=False)
+    updated = compute_results(project, project.image_size)
+    assert [r["observed_count"] for r in updated.rows] == [28, 34, 23, 261, 253, 148, 12, 1]
+    assert updated.analysis.summary.target_area == baseline.analysis.summary.target_area
+    assert updated.metadata["pending_in_scope"] == 2
+    assert compute_results(baseline.project, project.image_size).rows == baseline.rows
 
 
 @pytest.fixture

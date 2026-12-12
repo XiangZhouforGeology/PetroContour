@@ -1,0 +1,326 @@
+"""User actions connecting the original photo, editable contours and project results."""
+
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, QSignalBlocker
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox,
+    QProgressBar, QSpinBox, QVBoxLayout,
+)
+
+from .analysis_session import compute_results, scoped_grains
+from .core import Polygon
+from .csd_segmentation import SegmentationConfig, SegmentationLimitError
+from .project_output import default_directory, save_results
+from .result_view import ResultDialog
+from .segmentation import apply_segmentation, segment_maps, segment_photo, segment_samples
+
+
+class _Task(QThread):
+    def __init__(self, work):
+        super().__init__()
+        self.work = work
+        self.result = self.error = None
+
+    def run(self):
+        try:
+            self.result = self.work()
+        except SegmentationLimitError:
+            self.error = "分割像素过于零散，请增加去噪、调整灰度或缩小分析区。"
+        except Exception as error:
+            self.error = str(error) or type(error).__name__
+
+
+class _Busy(QDialog):
+    def reject(self):
+        # Neither the source nor the active project may change during a worker operation.
+        pass
+
+
+def run_task(parent, message, work):
+    dialog = _Busy(parent)
+    dialog.setWindowFlags(dialog.windowFlags() & ~Qt.WindowType.WindowCloseButtonHint)
+    dialog.setWindowTitle("PetroContour")
+    dialog.setMinimumWidth(365)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel(message))
+    layout.addWidget(QProgressBar(minimum=0, maximum=0, textVisible=False))
+    task = _Task(work)
+    task.finished.connect(dialog.accept, Qt.ConnectionType.QueuedConnection)
+    task.start()
+    dialog.exec()
+    task.wait()
+    dialog.deleteLater()
+    if task.error is not None:
+        QMessageBox.warning(parent, "操作未完成", task.error)
+        return None
+    return task.result
+
+
+class WorkbenchMixin:
+    def _show_annotations(self):
+        if self.layer.currentData() == "original":
+            self.layer.setCurrentIndex(1)
+
+    def _start_redraw(self):
+        grain = self._review_grain()
+        if not grain:
+            return
+        self._show_annotations()
+        self._redraw_id = grain.id
+        self.canvas.set_mode("redraw")
+        self.canvas.setFocus()
+        self.mode_hint.setText(f"重新圈定 {grain.id} · 新边界替换旧轮廓及孔洞")
+
+    def _finish_redraw(self, points):
+        grain = self._review_grain()
+        if not grain or grain.id != getattr(self, "_redraw_id", None):
+            self.notice("所选颗粒已变化，原轮廓保留。")
+            self.set_mode("select")
+            return
+        from .review_geometry import pixel_area
+
+        try:
+            polygon = Polygon(points)
+            if not pixel_area(polygon, *self.photo.image.size):
+                raise ValueError("新轮廓未覆盖有效像素，原轮廓保留。")
+        except ValueError as error:
+            self.fail("无法重新圈定", error)
+            return
+        self._replace_review_grains(grain, {grain.id}, (polygon,), f"重新圈定 {grain.id}，已更新待复核轮廓。")
+
+    def _assign_category(self):
+        if not self.project or not self.selection:
+            return
+        selected = set(self._selected_review_ids()) or {self.selection}
+        names = list(dict.fromkeys(g.category for g in self.project.grains))
+        name, ok = QInputDialog.getItem(
+            self, "颗粒分类", f"为所选 {len(selected)} 颗指定或输入类别", names,
+            names.index(self._review_grain().category), True,
+        )
+        if ok and name.strip():
+            self._set_categories(selected, name.strip())
+
+    def _set_categories(self, selected, name):
+        if len(name) > 80 or not name.strip():
+            self.notice("类别需要 1 到 80 个字符。")
+            return
+        grains = [replace(g, category=name) if g.id in selected else g for g in self.project.grains]
+        if grains != self.project.grains:
+            self._record_revision(f"设置类别 · {name}")
+            self.project.grains = grains
+            self._refresh_annotations()
+            self.notice(f"已将 {len(selected)} 颗归入「{name}」。请在结果页核对计算范围。")
+
+    def _segment_settings(self):
+        if not self.project:
+            return
+        dialog, form = self._form("按亮度或颜色分割")
+        previous = self.project.segmentation
+        method = QComboBox()
+        for text, key in [("亮颗粒 · 灰度 ≥ 阈值", "bright"), ("暗颗粒 · 灰度 ≤ 阈值", "dark"),
+                          ("暖色颗粒 · 红蓝差 ≥ 阈值", "warm")]:
+            method.addItem(text, key)
+        method.setCurrentIndex(max(0, method.findData(previous.get("method"))))
+        threshold = QSpinBox(minimum=0, maximum=255, value=145)
+
+        def change():
+            threshold.setMinimum(int(method.currentData() == "warm"))
+            threshold.setValue({"bright": 145, "dark": 65, "warm": 45}[method.currentData()])
+
+        method.currentIndexChanged.connect(change)
+        change()
+        minimum = QSpinBox(minimum=1, maximum=50_000_000, value=20)
+        maximum = QSpinBox(minimum=0, maximum=50_000_000, value=0)
+        maximum.setSpecialValueText("不限制")
+        median = QComboBox()
+        for k in (1, 3, 5, 7):
+            median.addItem("关闭" if k == 1 else f"{k} × {k}", k)
+        median.setCurrentIndex(1)
+        for field, key in ((threshold, "threshold"), (minimum, "min_area_px"), (maximum, "max_area_px")):
+            if type(previous.get(key)) is int:
+                field.setValue(max(field.minimum(), min(previous[key], field.maximum())))
+        if previous.get("median_kernel") in (1, 3, 5, 7):
+            median.setCurrentIndex(median.findData(previous["median_kernel"]))
+        form.addRow("寻找目标", method)
+        form.addRow("阈值（0 到 255）", threshold)
+        form.addRow("最小面积（px²）", minimum)
+        form.addRow("最大面积（px²）", maximum)
+        form.addRow("中值去噪", median)
+        form.addRow("按显示灰度分割。高位深原始数值请用灰度取样。")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if 0 < maximum.value() < minimum.value():
+                self.fail("面积范围无效", "最大面积不能小于最小面积。")
+                return
+            config = SegmentationConfig(method.currentData(), threshold.value(), minimum.value(),
+                                        maximum.value() or None, median.currentData())
+            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi, config))
+
+    def _automatic(self):
+        if self.project:
+            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi))
+
+    def _import_masks(self):
+        if not self.project:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "选择与原图已配准的类别或元素掩膜", str(self.photo.path.parent),
+            "单通道掩膜 (*.png *.tif *.tiff *.bmp)",
+        )
+        if not paths:
+            return
+        dialog, form = self._form("导入分割掩膜")
+        form.addRow(f"{len(paths)} 个文件 · 必须已配准且与原图同尺寸。")
+        form.addRow("零值为背景。默认每个文件的非零像素为一类。")
+        by_value = QCheckBox("按不同非零整数值区分类别")
+        form.addRow(by_value)
+        minimum = QSpinBox(minimum=1, maximum=50_000_000, value=1)
+        form.addRow("最小面积（px²）", minimum)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            args = list(map(Path, paths)), self.photo.image.size, self.project.roi, minimum.value()
+            split = by_value.isChecked()
+            self._run_segmentation(lambda: segment_maps(*args, by_value=split))
+
+    def _apply_samples(self, dialog):
+        row = dialog.table.currentRow() if dialog.scope.currentData() == "selected" else None
+        args = dialog.result, [(s.x, s.y) for s in dialog.samples], dialog.minimum.value(), row
+        return self._run_segmentation(lambda: segment_samples(*args), parent=dialog)
+
+    def _run_segmentation(self, extract, *, parent=None):
+        if not self.project:
+            return
+        parent = parent or self
+        if self.project.grains and QMessageBox.question(
+            parent, "重新分割当前工程",
+            f"重新分割会替换当前 {len(self.project.grains)} 个轮廓和复核记录，可撤销。\n"
+            "只想按现有修订重算，请取消后点“查看结果”。\n继续重新分割吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._metadata_edited()
+        size = self.photo.image.size
+        project = self.project
+
+        def segment():
+            replacement = apply_segmentation(project, *extract())
+            return compute_results(replacement, size)
+
+        result = run_task(parent, "正在分割原图、测量颗粒并计算晶体粒度分布…", segment)
+        if result is None:
+            return
+        self._record_revision("重新分割并计算")
+        updated = result.project
+        project.grains, project.next_id = list(updated.grains), updated.next_id
+        project.segmentation, project.options = updated.segmentation, updated.options
+        self._reset_filters()
+        self.layer.setCurrentIndex(1)
+        self.set_mode("select")
+        self.selection = None
+        self._refresh_annotations()
+        self._last_result = result
+        self.update_timer.stop()
+        self.recalculate()
+        summary = result.analysis.summary
+        self.notice(f"分割完成 · {len(project.grains):,} 个轮廓，完整 {summary.complete_count:,} 个。"
+                    + (result.note or "点击颗粒复核，或查看结果。"))
+        return True
+
+    def _reset_filters(self):
+        for field in (self.review_search, self.review_area_min, self.review_area_max):
+            with QSignalBlocker(field):
+                field.clear()
+        for field in (self.review_status, self.review_order):
+            with QSignalBlocker(field):
+                field.setCurrentIndex(0)
+        with QSignalBlocker(self.review_flag_filter):
+            self.review_flag_filter.setChecked(False)
+        self._review_selection_project = None
+
+    def _results_for(self, options, parent):
+        if self._last_result and options == self.project.options and self._last_result.project == self.project:
+            return self._last_result
+        size = self.photo.image.size
+        snapshot = replace(self.project, options=options, grains=list(self.project.grains))
+        result = run_task(parent, "正在根据当前轮廓、类别与标尺重算…", lambda: compute_results(snapshot, size))
+        if result is not None:
+            if options != self.project.options:
+                self._record_revision("修改结果范围与晶形参数")
+                self.project.options = options
+            self._last_result = result
+            self._update_result_state()
+        return result
+
+    def _view_results(self):
+        if not self.project or not self.project.grains:
+            self.notice("请先自动分割、导入掩膜或圈定颗粒。")
+            return
+        self._metadata_edited()
+        options = self.project.options
+        if not scoped_grains(self.project):
+            if QMessageBox.question(
+                self, "计算范围为空", "原选择中已没有颗粒。是否改用所有类别并包含待复核轮廓试算？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            options = replace(options, categories=(), confirmed_only=False)
+        result = self._results_for(options, self)
+        if result:
+            dialog = ResultDialog(self, result)
+            dialog.exec()
+            self.set_mode("select")
+            self._show_annotations()
+            if dialog.focus_grain:
+                self._select(dialog.focus_grain)
+                self.review_focus_selected()
+            dialog.deleteLater()
+
+    def _save_current_results(self):
+        if self.project and self.project.grains:
+            self._metadata_edited()
+            result = self._results_for(self.project.options, self)
+            if result is not None:
+                self._save_result(result, self)
+
+    def _save_result(self, result, parent):
+        if result.project != self.project:
+            self.notice("工程已变化，请重新计算后保存。")
+            return None
+        folder = default_directory(self.photo.path)
+        if self._is_demo:
+            chosen = QFileDialog.getExistingDirectory(parent, "选择演示结果的保存位置")
+            if not chosen:
+                return None
+            folder = Path(chosen) / folder.name
+        image = self._display
+        written = run_task(parent, "正在保存工程、分割图、测量表和本次计算…", lambda: save_results(result, image, folder))
+        if written is None:
+            chosen = QFileDialog.getExistingDirectory(parent, "可另选可写位置保存结果")
+            if chosen:
+                target = Path(chosen) / folder.name
+                written = run_task(parent, "正在保存结果…", lambda: save_results(result, image, target))
+        if written:
+            if self.project_path is None or self.project_path.resolve() == (written / "project.pcproj").resolve():
+                self.project_path = written / "project.pcproj"
+                self.dirty = False
+                self._title()
+            self.notice(f"结果已保存 · {written}")
+        return written
+
+    def _update_result_state(self):
+        grains = bool(self.project and self.project.grains)
+        self.export_btn.setEnabled(grains)
+        self.results_btn.setEnabled(grains)
+        self.results_btn.setText("查看结果" if self._last_result or not grains else "重算并查看结果")
+        self.scope_info.setVisible(grains)
+        if self.project:
+            self.export_btn.setToolTip("重算并更新同名产物，保留其他文件。\n" + str(default_directory(self.photo.path)))
+            options = self.project.options
+            mode = "仅已确认" if options.confirmed_only else "含待复核" if any(
+                not g.confirmed for g in self.project.grains) else "全部已确认"
+            categories = "、".join(options.categories) or "全部类别"
+            if len(categories) > 30:
+                categories = f"已选 {len(options.categories)} 类"
+            self.scope_info.setText(f"结果范围  ·  {categories}  ·  {mode}")
+            self.scope_info.setToolTip("上方统计为全部分割。点击查看结果可调整纳入范围。")
