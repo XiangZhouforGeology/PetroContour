@@ -38,6 +38,18 @@ def main(argv=None):
     app.setStyle("Fusion")
     window = MainWindow()
     window.show()
+    if args.smoke:
+        for field, name in ((window.target, "斜长石"), (window.illumination, "单偏光（PPL）")):
+            if not field.isEnabled():
+                return 22
+            field.showPopup()
+            app.processEvents()
+            if not field.view().isVisible() or field.findText(name) < 0:
+                return 22
+            field.hidePopup()
+            field.setCurrentIndex(field.findText(name))
+            if field.currentText() != name or window.project is not None or window.dirty:
+                return 22
     if args.demo or args.smoke or args.screenshot:
         window.open_demo()
     if args.smoke:

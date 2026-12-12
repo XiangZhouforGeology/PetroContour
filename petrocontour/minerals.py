@@ -25,6 +25,15 @@ class _MineralEdit(QLineEdit):
         self.clear()
         self.setFocus()
 
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if (not self.text() and event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            # Clicking the empty prompt should offer choices and still accept typing.
+            completer = self.parentWidget().completer()
+            completer.setCompletionPrefix("")
+            completer.complete()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         side = min(22, self.height())
@@ -44,5 +53,9 @@ def mineral_picker(extra=()):
     combo.lineEdit().setPlaceholderText("目标矿物或元素")
     combo.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
     combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-    combo.setToolTip("输入“辉石”等关键字，或自行命名。目标仅作记录，颗粒分类请用右侧“设置类别”。")
+    combo.completer().setMaxVisibleItems(combo.maxVisibleItems())
+    # The search popup is a separate window. Inherit the same theme and scroll bar as the full list.
+    popup = combo.completer().popup()
+    popup.setParent(combo, popup.windowFlags())
+    combo.setToolTip("点击名称选择，点行末 ⓘ 查看说明。也可输入“辉石”筛选，或自行命名。颗粒分类请用右侧“设置类别”。")
     return combo

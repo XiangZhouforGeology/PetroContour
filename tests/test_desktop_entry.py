@@ -101,6 +101,155 @@ def test_mineral_substring_custom_and_category_picker(desk, monkeypatch):
     assert w.project.grains[0].category == "亮颗粒"
 
 
+def _expand(field):
+    QTest.mouseClick(field, Qt.MouseButton.LeftButton, pos=QPoint(field.width() - 10, field.height() // 2))
+    QApplication.processEvents()
+    assert field.view().isVisible()
+    return field.view()
+
+
+def _click_option(view, row, *, info=False):
+    index = view.model().index(row, 0)
+    view.scrollTo(index)
+    QApplication.processEvents()
+    rect = view.visualRect(index)
+    assert rect.height() >= 28 and rect.right() < view.viewport().width()
+    point = QPoint(rect.right() - 16, rect.center().y()) if info else rect.center()
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    QApplication.processEvents()
+
+
+def test_first_launch_quick_clicks_seed_only_the_first_new_project(desk):
+    w, photo = desk
+    assert w.target.isEnabled() and w.illumination.isEnabled()
+    assert not w.auto_btn.isEnabled() and not w.save_btn.isEnabled()
+    for field, name in [(w.target, "普通辉石"), (w.illumination, "正交偏光（XPL）")]:
+        activated = []
+        field.textActivated.connect(activated.append)
+        view = _expand(field)
+        _click_option(view, field.findText(name))
+        assert not view.isVisible() and activated == [name] and field.currentText() == name
+    assert w.project is None and not w.dirty and not photo.with_suffix(".pcproj").exists()
+    w.canvas.image_file_dropped.emit(str(photo))
+    saved = load_project(w.project_path)
+    assert saved == w.project and not w.dirty
+    assert (saved.target, saved.illumination) == ("普通辉石", "正交偏光（XPL）")
+    second = photo.with_name("另一张照片.png")
+    Image.new("L", (80, 60)).save(second)
+    assert w._open_photo(second)
+    assert (w.project.target, w.project.illumination) == ("", "")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_preselection_never_replaces_existing_records(desk, legacy):
+    w, photo = desk
+    saved = Project(photo, photo_sha256(photo), (120, 80), (120, 80), specimen="已有样品",
+                    target="黑云母" if legacy else "", illumination="单偏光（PPL）")
+    path = default_directory(photo) / "project.pcproj" if legacy else photo.with_suffix(".pcproj")
+    path.parent.mkdir(exist_ok=True)
+    save_project(path, saved)
+    before = path.read_bytes()
+    w.target.setEditText("Fe 富集区")
+    w.illumination.setCurrentText("反射光")
+    assert w._open_photo(photo) and w.project == saved and not w.dirty
+    assert (w.target.currentText(), w.illumination.currentText()) == (saved.target, saved.illumination)
+    assert path.read_bytes() == before
+
+
+def test_each_popup_row_has_its_own_read_only_notes_and_returns_to_the_row(desk):
+    from petrocontour.controls import FieldHelp
+    from petrocontour.mineral_notes import MINERAL_NOTES, OBSERVATION_NOTES
+
+    w, photo = desk
+    assert w._open_photo(photo)
+    for field, entries in ((w.target, MINERAL_NOTES), (w.illumination, OBSERVATION_NOTES)):
+        original = field.currentText()
+        view = _expand(field)
+        for row, (name, entry) in enumerate(entries.items()):
+            _click_option(view, row, info=True)
+            dialog = QApplication.activeModalWidget()
+            assert isinstance(dialog, FieldHelp) and dialog.browser.currentText() == name
+            assert not view.isVisible() and dialog.subtitle.text() == entry.subtitle
+            dialog.findChild(QPushButton, "primary").click()
+            QApplication.processEvents()
+            assert view.isVisible() and view.currentIndex().data() == name
+            assert view.viewport().rect().contains(view.visualRect(view.currentIndex()).center())
+            assert field.currentText() == original and not w.dirty
+        field.hidePopup()
+    assert w.project == load_project(w.project_path)
+
+
+def test_empty_prompt_and_filtered_completion_notes_preserve_search_and_selection(desk):
+    w, photo = desk
+    edit = w.target.lineEdit()
+    QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+    view = w.target.completer().popup()
+    assert view.isVisible() and view.model().rowCount() == len(MINERALS)
+    edit.insert("辉石")
+    QApplication.processEvents()
+    names = [view.model().index(i, 0).data() for i in range(view.model().rowCount())]
+    assert names == [name for name in MINERALS if "辉石" in name]
+    row = names.index("普通辉石")
+    _click_option(view, row, info=True)
+    dialog = QApplication.activeModalWidget()
+    assert dialog.browser.currentText() == "普通辉石"
+    dialog.accept()
+    QApplication.processEvents()
+    assert view.isVisible() and edit.text() == "辉石" and view.model().rowCount() == len(names)
+    _click_option(view, row)
+    assert edit.text() == "普通辉石" and not view.isVisible()
+    w.target.lineEdit().clear_button.click()
+    assert w._open_photo(photo) and w.project.target == ""
+
+
+def test_popup_keyboard_help_and_cancel_do_not_commit_the_highlight(desk):
+    w, _ = desk
+    w.illumination.setCurrentIndex(1)
+    view = _expand(w.illumination)
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    QTest.keyClick(view, Qt.Key.Key_F1)
+    dialog = QApplication.activeModalWidget()
+    assert dialog.browser.currentText() == "正交偏光（XPL）"
+    dialog.reject()
+    QApplication.processEvents()
+    assert w.illumination.currentIndex() == 1 and not view.isVisible()
+    view = _expand(w.illumination)
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    assert w.illumination.currentIndex() == 2
+
+
+def test_category_row_help_respects_custom_names_and_separate_click_targets(desk, monkeypatch):
+    w, photo = desk
+    w.target.setEditText("Fe 富集区")
+    assert w._open_photo(photo)
+    w.auto_btn.click()
+    w._select(w.project.grains[0].id)
+    original = list(w.project.grains)
+
+    def browse(dialog):
+        dialog.show()
+        QApplication.processEvents()
+        field = dialog.findChild(QComboBox, "mineralPicker")
+        view = _expand(field)
+        row = field.findText("Fe 富集区")
+        rect = view.visualRect(view.model().index(row, 0))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(rect.right() - 16, rect.center().y()))
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        assert view.isVisible() and field.currentText() == original[0].category
+        _click_option(view, row, info=True)
+        notes = QApplication.activeModalWidget()
+        assert notes.parentWidget() is dialog and "Fe 富集区" in notes.browser.currentText()
+        notes.reject()
+        assert field.currentText() == original[0].category
+        dialog.reject()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", browse)
+    w._assign_category()
+    assert w.project.grains == original and w.project.target == "Fe 富集区"
+
+
 def test_existing_incompatible_and_broken_projects_survive_import(desk):
     w, photo = desk
     primary = photo.with_suffix(".pcproj")

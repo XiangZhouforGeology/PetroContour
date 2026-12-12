@@ -1,10 +1,11 @@
 """Small, keyboard-accessible controls for the analysis workspace."""
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QActionGroup, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout,
-    QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QToolButton, QToolTip,
+    QVBoxLayout, QWidget,
 )
 
 from .mineral_notes import MINERAL_NOTES, OBSERVATION_NOTES, Entry
@@ -42,6 +43,12 @@ class BrandMark(QWidget):
         p.drawLine(18, 16, 16, 28)
 
 
+def _paint_info(painter):
+    painter.drawEllipse(QPointF(), 7, 7)
+    painter.drawLine(0, 0, 0, 3)
+    painter.drawPoint(QPointF(0, -3))
+
+
 class GlyphButton(QAbstractButton):
     """Paint inside the hit area, independent of font glyphs and Qt button padding."""
 
@@ -73,9 +80,7 @@ class GlyphButton(QAbstractButton):
             p.drawLine(-4, -4, 4, 4)
             p.drawLine(-4, 4, 4, -4)
         else:
-            p.drawEllipse(QPointF(), 7, 7)
-            p.drawLine(0, 0, 0, 3)
-            p.drawPoint(QPointF(0, -3))
+            _paint_info(p)
 
 
 class LayerSwitch(QFrame):
@@ -225,7 +230,7 @@ HELP = {
 class FieldHelp(SurfaceDialog):
     """Read-only browsing has a separate selector and never emits project edits."""
 
-    def __init__(self, owner, key, value):
+    def __init__(self, owner, key, value, *, from_list=False):
         super().__init__(owner, objectName="fieldHelp")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         mineral = key == "target"
@@ -241,8 +246,10 @@ class FieldHelp(SurfaceDialog):
         layout.addWidget(bar)
         if mineral:
             _, steps, note = HELP[key]
-            self.entries = {"如何填写研究目标": Entry("从上方列表选择矿物，查阅对应的镜下特征。", steps, note),
-                            **MINERAL_NOTES}
+            custom = value and value not in MINERAL_NOTES
+            label = "自定义 · " + value if custom else "如何填写研究目标"
+            subtitle = "自定义名称没有预设的镜下特征。" if custom else "从上方列表选择矿物，查阅对应的镜下特征。"
+            self.entries = {label: Entry(subtitle, steps, note), **MINERAL_NOTES}
         elif observation:
             self.entries = OBSERVATION_NOTES
         else:
@@ -272,7 +279,7 @@ class FieldHelp(SurfaceDialog):
         if mineral or observation:
             footer.addWidget(QLabel("在这里查阅不会更改工程中的选择。", objectName="subtle"))
         footer.addStretch()
-        done = QPushButton("知道了", objectName="primary")
+        done = QPushButton("返回列表" if from_list else "知道了", objectName="primary")
         done.clicked.connect(self.accept)
         footer.addWidget(done)
         layout.addLayout(footer)
@@ -289,6 +296,116 @@ class FieldHelp(SurfaceDialog):
         self.note.setText(entry.note)
         self.layout().activate()
         self.adjustSize()
+
+
+class _OptionDelegate(QStyledItemDelegate):
+    """The name selects an item. The right-hand column only opens its notes."""
+
+    info_width = 34
+
+    def __init__(self, view, field, key):
+        super().__init__(view)
+        self.field = field
+        self.key = key
+        self.dropdown = view is field.view()
+        self.pressed = None
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view.setMouseTracking(True)
+        view.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        view.setItemDelegate(self)
+        # QComboBox and QCompleter both commit on release, before editorEvent.
+        view.installEventFilter(self)
+        view.viewport().installEventFilter(self)
+
+    def sizeHint(self, option, index):
+        return QSize(160, max(32, option.fontMetrics.height() + 12))
+
+    def paint(self, painter, option, index):
+        row = option.rect
+        active = option.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver)
+        painter.save()
+        painter.fillRect(row, tone(self.field, "soft" if active else "panel"))
+        text = row.adjusted(10, 0, -self.info_width, 0)
+        painter.setPen(tone(self.field, "accent" if active else "ink"))
+        name = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideRight, text.width())
+        painter.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+        painter.translate(row.right() + 1 - self.info_width / 2, row.y() + row.height() / 2)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(tone(self.field, "accent"), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        _paint_info(painter)
+        painter.restore()
+
+    def _show_notes(self, index):
+        view = self.parent()
+        row, name = index.row(), index.data()
+        scroll = view.verticalScrollBar().value()
+        if self.dropdown:
+            self.field.hidePopup()
+        else:
+            view.hide()
+
+        def resume():
+            if not self.field.isVisible() or not self.field.isEnabled():
+                return
+            if self.dropdown:
+                self.field.showPopup()
+            else:
+                self.field.completer().complete()
+            # Restore the highlight and scroll position, not the field value.
+            view.setCurrentIndex(view.model().index(row, 0))
+            view.verticalScrollBar().setValue(scroll)
+
+        dialog = FieldHelp(self.field.window(), self.key, name, from_list=True)
+        dialog.accepted.connect(resume)
+        dialog.open()
+
+    def eventFilter(self, source, event):
+        kind = event.type()
+        view = self.parent()
+        if kind == QEvent.Type.Show and source is view and self.dropdown:
+            # A cancelled hover or keyboard preview is not the next selection.
+            current = view.model().index(max(0, self.field.currentIndex()), 0)
+            view.setCurrentIndex(current)
+            view.scrollTo(current)
+        if kind == QEvent.Type.Hide:
+            self.pressed = None
+        if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and event.key() == Qt.Key.Key_F1:
+            event.accept()
+            if kind == QEvent.Type.KeyPress and view.currentIndex().isValid():
+                self._show_notes(view.currentIndex())
+            return True
+        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                        QEvent.Type.MouseButtonDblClick, QEvent.Type.ToolTip) or source is view:
+            return False
+        pos = event.pos() if kind == QEvent.Type.ToolTip else event.position().toPoint()
+        index = view.indexAt(pos)
+        hit = index.isValid() and pos.x() > view.visualRect(index).right() - self.info_width
+        if kind == QEvent.Type.ToolTip:
+            if hit:
+                QToolTip.showText(event.globalPos(), f"查看「{index.data()}」的说明 · F1",
+                                  source, view.visualRect(index))
+            return hit
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        if kind != QEvent.Type.MouseButtonRelease:
+            # Native combo popups can ignore a quick release just after opening.
+            # Only commit a full press and release on the same name. Completion
+            # text is still handled by QCompleter using its filtered model.
+            if index.isValid() and (hit or self.dropdown):
+                self.pressed = (index.data(), hit)
+                return True
+            return False
+        pressed, self.pressed = self.pressed, None
+        if pressed == (index.data(), hit):
+            if hit:
+                self._show_notes(index)
+            else:
+                row, name = index.row(), index.data()
+                self.field.hidePopup()
+                self.field.setCurrentIndex(row)
+                self.field.activated.emit(row)
+                self.field.textActivated.emit(name)
+        return hit or pressed is not None
 
 
 class WithHelp(QWidget):
@@ -316,9 +433,14 @@ class WithHelp(QWidget):
             field.currentTextChanged.connect(describe)
             describe(field.currentText())
 
+            field.setAccessibleDescription("在下拉列表按 F1 查看当前行的说明，按回车选择。")
+            _OptionDelegate(field.view(), field, key)
+            if field.completer():
+                _OptionDelegate(field.completer().popup(), field, key)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        inset = 22 if self._combo else 6
+        inset = 26 if self._combo else 6
         self.info.move(self.width() - self.info.width() - inset, (self.height() - self.info.height()) // 2)
         self.info.raise_()
 

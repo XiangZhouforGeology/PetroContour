@@ -261,7 +261,7 @@ class MainWindow(
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(5)
         layout.addLayout(self._section("01   原图与标尺", "scale"))
-        self.image_info = label("未导入图像", "subtle", True)
+        self.image_info = label("未导入图像 · 可预选矿物和观测方式", "subtle", True)
         layout.addWidget(self.image_info)
         self.specimen = QLineEdit(placeholderText="样品编号")
         self.target = mineral_picker()
@@ -270,6 +270,7 @@ class MainWindow(
         layout.addWidget(self.specimen)
         layout.addWidget(WithHelp(self, self.target, "target"))
         self.illumination.setAccessibleName("观测方式")
+        self.illumination.setToolTip("点击名称选择，点行末 ⓘ 查看观测方式和分割建议。")
         layout.addWidget(WithHelp(self, self.illumination, "illumination"))
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.currentTextChanged.connect(self._metadata_edited)
@@ -619,8 +620,11 @@ class MainWindow(
             return False
         try:
             photo = open_image(Path(path).resolve())
+            # Only seed a fresh project from the welcome screen. A matching
+            # sidecar or legacy snapshot takes precedence, even for blank fields.
+            target, illumination = self._observation_fields() if self.project is None else ("", "")
             project = Project(photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
-                              specimen=photo.path.stem)
+                              specimen=photo.path.stem, target=target, illumination=illumination)
             if photo.path == ASSETS / "demo-thin-section.jpg":
                 self._activate(photo, project)
                 self.notice("已打开内置原图。请另存工程以保留修改。")
@@ -768,8 +772,7 @@ class MainWindow(
         project = self.project
         self._show_segment_settings()
         self.sidebar.setCurrentIndex(int(project is not None))
-        for widget in (self.specimen, self.target, self.illumination):
-            widget.setEnabled(project is not None)
+        self.specimen.setEnabled(project is not None)
         if project:
             with QSignalBlocker(self.specimen), QSignalBlocker(self.target), QSignalBlocker(self.illumination):
                 self.specimen.setText(project.specimen)
@@ -806,11 +809,16 @@ class MainWindow(
         self.document_title.setText(self.project_path.name if self.project_path else stem)
         self.save_btn.setToolTip("保存工程 · Ctrl+S" + (f"\n{self.project_path}" if self.project_path else ""))
 
+    def _observation_fields(self):
+        return (self.target.currentText().strip(),
+                self.illumination.currentText() if self.illumination.currentIndex() > 0 else "")
+
     def _metadata_edited(self, *_):
         if not self.project:
+            self.image_info.setText("已预选 · 仅用于新建工程" if any(self._observation_fields())
+                                    else "未导入图像 · 可预选矿物和观测方式")
             return
-        data = (self.specimen.text().strip(), self.target.currentText().strip(),
-                self.illumination.currentText() if self.illumination.currentIndex() else "")
+        data = (self.specimen.text().strip(), *self._observation_fields())
         if data != (self.project.specimen, self.project.target, self.project.illumination):
             self.project.specimen, self.project.target, self.project.illumination = data
             self._last_result = None

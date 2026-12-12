@@ -129,8 +129,9 @@ QDoubleSpinBox::down-button:hover { background: $hover; }
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("$assets/up.svg"); width: 10px; height: 7px; }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("$assets/chevron.svg"); width: 10px; height: 7px; }
 QPushButton[inlineHelp="true"] { padding-left: 28px; padding-right: 28px; }
-QComboBox[inlineHelp="true"] { padding-right: 33px; }
+QComboBox[inlineHelp="true"] { padding-right: 37px; combobox-popup: 0; }
 QComboBox::drop-down { width: 18px; border: none; background: transparent; }
+QComboBox[inlineHelp="true"]::drop-down { width: 24px; }
 QComboBox::down-arrow { image: url("$assets/chevron.svg"); width: 12px; height: 8px; }
 QComboBox#mineralPicker QLineEdit { border: none; background: transparent; padding: 0; min-height: 0; }
 QComboBox QAbstractItemView, QCompleter QAbstractItemView {
