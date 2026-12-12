@@ -25,7 +25,7 @@ def main(argv=None):
     if args.smoke:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
     from .project import export_analysis, load_project, save_project
@@ -36,20 +36,26 @@ def main(argv=None):
     app.setApplicationVersion(__version__)
     app.setOrganizationName("PetroContour")
     app.setStyle("Fusion")
+    # On Windows the animated placeholder receives the first click before
+    # the real list is visible. Keep popups immediate within PetroContour.
+    app.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
     window = MainWindow()
     window.show()
     if args.smoke:
+        from PySide6.QtTest import QTest
+
         for field, name in ((window.target, "斜长石"), (window.illumination, "单偏光（PPL）")):
-            if not field.isEnabled():
+            row = field.findText(name)
+            if not field.isEnabled() or row < 0:
                 return 22
             field.showPopup()
-            app.processEvents()
-            if not field.view().isVisible() or field.findText(name) < 0:
-                return 22
-            field.hidePopup()
-            field.setCurrentIndex(field.findText(name))
-            if field.currentText() != name or window.project is not None or window.dirty:
-                return 22
+            view = field.view()
+            point = view.visualRect(view.model().index(row, 0)).center()
+            if not view.isVisible() or not view.viewport().rect().contains(point):
+                return 23
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            if view.isVisible() or field.currentText() != name or window.project is not None or window.dirty:
+                return 24
     if args.demo or args.smoke or args.screenshot:
         window.open_demo()
     if args.smoke:
@@ -131,7 +137,6 @@ def main(argv=None):
                 return 11
             window.dirty = False
             from .guides import GuideDialog
-            from PySide6.QtCore import Qt
             from PySide6.QtGui import QPixmap
             from PySide6.QtWidgets import QAbstractButton, QDoubleSpinBox, QMenuBar
             from .controls import FieldHelp
