@@ -25,7 +25,7 @@ def main(argv=None):
     if args.smoke:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
     from .project import export_analysis, load_project, save_project
@@ -70,6 +70,16 @@ def main(argv=None):
         app.processEvents()
         if window.analysis is None or window.analysis.summary.complete_count != 4:
             return 2
+        from .practice import PracticeComparison
+
+        window.compare_btn.click()
+        comparison = app.activeModalWidget()
+        if not isinstance(comparison, PracticeComparison) or len(comparison.panes) != 3:
+            return 25
+        comparison.toggle.click()
+        if any(pane.show_outline or pane.grab().isNull() for pane in comparison.panes):
+            return 25
+        comparison.reject()
         with TemporaryDirectory(prefix="petrocontour-smoke-") as directory:
             work = Path(directory)
             project_file = work / "岩相项目.pcproj"
@@ -153,7 +163,12 @@ def main(argv=None):
             if guide.diagram.topic != "review" or guide.diagram.after or guide.grab().isNull():
                 return 15
             guide.close()
-            window.findChild(QAbstractButton, "info_target").click()
+            if window.findChild(QAbstractButton, "info_target") or window.findChild(QAbstractButton, "info_illumination"):
+                return 20
+            window.target.showPopup()
+            view = window.target.view()
+            rect = view.visualRect(view.model().index(window.target.findText("单斜辉石"), 0))
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(rect.right() - 16, rect.center().y()))
             app.processEvents()
             help_dialog = app.activeModalWidget()
             if (not isinstance(help_dialog, FieldHelp) or help_dialog.browser.currentText() != "单斜辉石"

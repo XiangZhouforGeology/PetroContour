@@ -1,7 +1,7 @@
 """Local, interactive worked examples. No lesson reads or modifies the open sample."""
 
 from PySide6.QtCore import Qt, QRectF, QPointF
-from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
@@ -124,18 +124,27 @@ class ExampleDiagram(QWidget):
                 text(280, 57, "长轴  200 px    短轴  100 px")
                 text(280, 90, "截面宽长比    0.50", sky)
         elif key == "review":
-            grain(195, 72, 78, 47, "#345783")
-            grain(313, 72, 70, 53, "#91643d" if after else "#345783")
+            left, right = QPainterPath(), QPainterPath()
+            left.addEllipse(QRectF(117, 25, 156, 94))
+            right.addEllipse(QRectF(243, 19, 140, 106))
+            merged = left.united(right)
+            p.fillPath(merged, QColor("#345783"))
             if after:
                 p.save()
-                p.setClipRect(0, 0, 255, 145)
-                grain(195, 72, 78, 47, "#345783")
+                p.setClipRect(255, 0, 255, 145)
+                p.fillPath(merged, QColor("#91643d"))
                 p.restore()
-            line(255, 11, 255, 134, white if after else amber)
-            for y in (11, 134):
-                grain(255, y, 4, 4, amber)
+                p.save()
+                p.setClipPath(merged)
+                line(255, 10, 255, 135, white)
+                p.restore()
+                text(292, 78, "G0002")
+            else:
+                line(255, 11, 255, 134, amber)
+                for y in (11, 134):
+                    grain(255, y, 4, 4, amber)
+            p.strokePath(merged, QPen(QColor(sky), 1.5))
             text(159, 78, "G0001")
-            text(292, 78, "G0002" if after else "G0001")
         else:
             colors = (sky, amber, blue)
             p.fillRect(16, 10, 478, 89, QColor("#323d50" if key != "segment" else "#3c3c3c"))

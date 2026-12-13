@@ -138,6 +138,7 @@ class AnnotationCanvas(QWidget):
         self._mode = "select"
         self._draft: list[Point] = []
         self._hover: Point | None = None
+        self._hover_vertex: int | None = None
         self._roi = QPainterPath()
         self._calibration: tuple[Point, Point] | None = None
         self._grains: dict[object, _Grain] = {}
@@ -225,6 +226,7 @@ class AnnotationCanvas(QWidget):
         )
         if self._selected not in self._grains:
             self._selected = None
+        self._hover_vertex = None
         self._edit = None
         self.update()
 
@@ -239,6 +241,7 @@ class AnnotationCanvas(QWidget):
 
     def set_selected(self, identifier) -> None:
         self._selected = identifier
+        self._hover_vertex = None
         self._edit = None
         self.update()
 
@@ -572,11 +575,7 @@ class AnnotationCanvas(QWidget):
         if self._show_labels:
             self._paint_labels(painter, visible)
         if selected is not None and self._mode == "select":
-            points = self._edit[2] if self._edit is not None else selected.exterior
-            step = max(1, len(points) // 250) if self._zoom < 3 else 1
-            for point in points[::step]:
-                if visible.contains(QPointF(*point)):
-                    self._draw_point(painter, self._to_view(point), _WHITE, 3.8 if len(points) < 50 else 2.3)
+            self._paint_handles(painter, selected, visible)
         if self._show_calibration and self._calibration is not None:
             self._line(painter, self._calibration)
         if self._draft:
@@ -584,6 +583,28 @@ class AnnotationCanvas(QWidget):
         hint = self._HINTS.get(self._mode)
         if hint:
             self._chip(painter, QPointF(12, self.height() - 36), hint, QColor("#DCE7EB"))
+
+    def _paint_handles(self, painter, selected, visible):
+        # Keep a small grain legible in the overview. This affects only the
+        # markers. Hit testing and the outline always use all original points.
+        points = self._edit[2] if self._edit is not None else selected.exterior
+        active = self._edit[1] if self._edit is not None else self._hover_vertex
+        bounds = selected.path.boundingRect()
+        if min(bounds.width(), bounds.height()) * self._zoom >= 40:
+            step = max(1, len(points) // 250) if self._zoom < 3 else 1
+            last = first = None
+            for i in range(0, len(points), step):
+                if i == active or not visible.contains(QPointF(*points[i])):
+                    continue
+                point = self._to_view(points[i])
+                if last is not None and min((point - last).manhattanLength(), (point - first).manhattanLength()) < 13:
+                    continue
+                if first is None:
+                    first = point
+                last = point
+                self._draw_point(painter, point, _WHITE, 3.8 if len(points) < 50 else 2.3)
+        if active is not None:
+            self._draw_point(painter, self._to_view(points[active]), _AMBER, 4.0)
 
     def _paint_labels(self, painter: QPainter, visible: QRectF) -> None:
         for grain in self._grains.values():
@@ -601,6 +622,7 @@ class AnnotationCanvas(QWidget):
             )
 
     def _refresh_cursor(self, view: QPointF | None = None) -> None:
+        vertex = None
         if self._image is None:
             cursor = (Qt.CursorShape.PointingHandCursor
                       if view is not None and self._open_button.contains(view)
@@ -610,11 +632,15 @@ class AnnotationCanvas(QWidget):
         elif self._layer == "original" or self._mode == "pan" or self._space_down:
             cursor = Qt.CursorShape.OpenHandCursor
         elif self._mode == "select":
+            vertex = self._vertex_at(view) if view is not None else None
             cursor = (Qt.CursorShape.PointingHandCursor
-                      if view is not None and self._vertex_at(view) is not None
+                      if vertex is not None
                       else Qt.CursorShape.ArrowCursor)
         else:
             cursor = Qt.CursorShape.CrossCursor
+        if vertex != self._hover_vertex:
+            self._hover_vertex = vertex
+            self.update()
         self.setCursor(cursor)
 
     def _vertex_at(self, view: QPointF) -> int | None:
@@ -691,6 +717,7 @@ class AnnotationCanvas(QWidget):
                 self._edit = grain.identifier, vertex, list(grain.exterior)
             else:
                 self._selected = self._find_grain(scene)
+                self._hover_vertex = None
                 self.selection_changed.emit(self._selected)
                 self.update()
         elif self._image_rect.contains(scene):
@@ -814,6 +841,7 @@ class AnnotationCanvas(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover = None
+        self._refresh_cursor()
         self.cursor_changed.emit(None)
         if self._draft:
             self.update()

@@ -408,43 +408,34 @@ class _OptionDelegate(QStyledItemDelegate):
         return hit or pressed is not None
 
 
+def option_help(field, key):
+    """Leave the collapsed picker free for editing, clearing and opening."""
+    field.setProperty("optionHelp", True)
+    field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    field.setAccessibleDescription("在下拉列表按 F1 查看当前行的说明，按回车选择。")
+    _OptionDelegate(field.view(), field, key)
+    if field.completer():
+        _OptionDelegate(field.completer().popup(), field, key)
+    return field
+
+
 class WithHelp(QWidget):
-    """Overlay a separate accessible click target inside a button or combo border."""
+    """Inline help for action buttons without a list of options."""
 
     def __init__(self, owner, field, key):
         super().__init__()
         self.field = field
-        self._combo = isinstance(field, QComboBox)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         field.setProperty("inlineHelp", True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(field)
-        title = "观测方式" if key == "illumination" else HELP[key][0]
-        self.info = GlyphButton("了解" + title, self)
+        self.info = GlyphButton("了解" + HELP[key][0], self)
         self.info.on_primary = field.objectName() == "primary"
         self.info.setObjectName("info_" + key)
-        self.info.clicked.connect(lambda: self._show_help(owner, key))
-        if self._combo:
-            def describe(value):
-                tip = "了解" + (value if value in MINERAL_NOTES or value in OBSERVATION_NOTES else title)
-                self.info.setAccessibleName(tip)
-                self.info.setToolTip(tip)
-            field.currentTextChanged.connect(describe)
-            describe(field.currentText())
-
-            field.setAccessibleDescription("在下拉列表按 F1 查看当前行的说明，按回车选择。")
-            _OptionDelegate(field.view(), field, key)
-            if field.completer():
-                _OptionDelegate(field.completer().popup(), field, key)
+        self.info.clicked.connect(lambda: FieldHelp(owner, key, "").open())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        inset = 26 if self._combo else 6
-        self.info.move(self.width() - self.info.width() - inset, (self.height() - self.info.height()) // 2)
+        self.info.move(self.width() - self.info.width() - 6, (self.height() - self.info.height()) // 2)
         self.info.raise_()
-
-    def _show_help(self, owner, key):
-        value = self.field.currentText().strip() if self._combo else ""
-        dialog = FieldHelp(owner, key, value)
-        dialog.open()

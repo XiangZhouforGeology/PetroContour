@@ -23,6 +23,7 @@ from .mineral_notes import OBSERVATION_NOTES
 from .guides import form_dialog, guide_button, show_guide
 from .window_frame import SurfaceDialog, WindowBar
 from .project import Project, export_analysis, load_project, photo_sha256, save_project
+from .practice import PHOTO, PracticeComparison, load_practice
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
 from .review_export import ReviewExportMixin
@@ -31,7 +32,7 @@ from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
 from .theme import current_theme, remember_theme, stylesheet, tone
-from .controls import BrandMark, FileLabel, ImageToolbar, ThemeButton, WithHelp
+from .controls import BrandMark, FileLabel, ImageToolbar, ThemeButton, WithHelp, option_help
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -268,10 +269,10 @@ class MainWindow(
         self.illumination = QComboBox()
         self.illumination.addItems(list(OBSERVATION_NOTES))
         layout.addWidget(self.specimen)
-        layout.addWidget(WithHelp(self, self.target, "target"))
+        layout.addWidget(self.target)
         self.illumination.setAccessibleName("观测方式")
         self.illumination.setToolTip("点击名称选择，点行末 ⓘ 查看观测方式和分割建议。")
-        layout.addWidget(WithHelp(self, self.illumination, "illumination"))
+        layout.addWidget(option_help(self.illumination, "illumination"))
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.currentTextChanged.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
@@ -373,13 +374,13 @@ class MainWindow(
         layout.setSpacing(10)
         layout.addWidget(label("先用薄片练习", "section"))
         preview = label("")
-        preview.setPixmap(QPixmap(str(ASSETS / "demo-thin-section.jpg")).scaledToWidth(
-            312, Qt.TransformationMode.SmoothTransformation))
+        preview.setPixmap(QPixmap(str(PHOTO)).scaled(
+            312, 184, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview.setFixedHeight(148)
+        preview.setFixedHeight(184)
         layout.addWidget(preview)
         layout.addWidget(label("NJU-094    橄榄玄武岩    ·    正交偏光", "fileTitle"))
-        layout.addWidget(label("内含 4 个示范轮廓。试着点选颗粒、拖动边界，再看粒径和面积如何变化。", "welcome", True))
+        layout.addWidget(label("选取 4 个截面练习描边。点“偏光对照”比较同一颗粒在三张照片中的边界。", "welcome", True))
         layout.addWidget(button("在新窗口打开练习工程", self.open_example, "primary"))
         layout.addWidget(frame("rule"))
         layout.addWidget(label("常见问题", "section"))
@@ -411,6 +412,8 @@ class MainWindow(
         layout.setSpacing(7)
         row = QHBoxLayout()
         row.addWidget(label("颗粒详情", "section"), 1)
+        self.compare_btn = button("偏光对照", self._compare_practice, tip="在同一薄片的三张照片上对照当前轮廓")
+        row.addWidget(self.compare_btn)
         self.focus_btn = button("聚焦", self.review_focus_selected)
         self.category_btn = button("设置类别", self._assign_category)
         row.addWidget(self.focus_btn)
@@ -625,7 +628,7 @@ class MainWindow(
             target, illumination = self._observation_fields() if self.project is None else ("", "")
             project = Project(photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
                               specimen=photo.path.stem, target=target, illumination=illumination)
-            if photo.path == ASSETS / "demo-thin-section.jpg":
+            if photo.path == PHOTO:
                 self._activate(photo, project)
                 self.notice("已打开内置原图。请另存工程以保留修改。")
                 return True
@@ -666,7 +669,8 @@ class MainWindow(
                 raise ValueError("原图尺寸与项目记录不一致。")
             if project.sha256 and photo_sha256(project.image_path) != project.sha256:
                 raise ValueError("原图校验值与项目记录不一致。请关联同一张原图。")
-            self._activate(photo, project, Path(path), dirty=relinked)
+            template = Path(path).resolve() == PHOTO.with_suffix(".pcproj")
+            self._activate(photo, project, None if template else Path(path), dirty=relinked)
             self.notice("项目已打开。")
         except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
             self.fail("无法打开项目", error)
@@ -684,29 +688,28 @@ class MainWindow(
     def open_demo(self):
         if self.project:
             return self.open_example()
-        photo = open_image(ASSETS / "demo-thin-section.jpg")
-        line = ((1122, 1004), (1234, 1004))
-        project = Project(
-            photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
-            specimen="NJU-094 · 橄榄玄武岩", target="演示颗粒", illumination="正交偏光（XPL）",
-            notes="演示轮廓为手工示意。南京大学岩石教学薄片数据，CC BY 4.0。",
-            roi=Polygon(((29, 44), (1224, 46), (1258, 938), (849, 965), (35, 956))),
-            calibration=Calibration.from_segment(*line, 200, "µm"), calibration_line=line,
-        )
-        project.add_grain(Polygon(((547, 356), (733, 326), (820, 384), (863, 454), (795, 533),
-                                   (757, 618), (648, 688), (582, 766), (511, 748), (482, 656), (510, 561))))
-        project.add_grain(Polygon(((174, 414), (219, 403), (239, 440), (213, 476), (165, 466), (148, 435))))
-        project.add_grain(Polygon(((76, 633), (123, 632), (146, 673), (113, 707), (67, 688), (57, 661))))
-        project.add_grain(Polygon(((926, 346), (960, 324), (989, 354), (974, 394), (935, 397))))
+        try:
+            photo, project = load_practice()
+        except (OSError, ValueError) as error:
+            self.fail("无法打开练习工程", error)
+            return
         self._activate(photo, project)
         self._select("G0001")
-        self.notice("示例已打开。图中轮廓用于演示编辑和测量。")
+        self.notice("练习仅标出 4 个截面。点右侧“偏光对照”核对外缘，统计仅供练习。")
+
+    def _compare_practice(self):
+        grain = self._review_grain()
+        if self._is_demo and grain:
+            try:
+                PracticeComparison(self, grain).open()
+            except (OSError, ValueError) as error:
+                self.fail("无法对照练习薄片", error)
 
     def _activate(self, photo, project, path=None, dirty=False):
         self.update_timer.stop()
         self._last_result = None
         self.analysis = None
-        self._is_demo = photo.path == ASSETS / "demo-thin-section.jpg"
+        self._is_demo = photo.path == PHOTO
         self._measured = None
         self._reset_filters()
         self.layer.setCurrentIndex(1)
@@ -748,6 +751,8 @@ class MainWindow(
         self._project_stamp = self._file_stamp(path)
 
     def _write_project(self, path):
+        if path.resolve() == PHOTO.with_suffix(".pcproj"):
+            raise ValueError("请另存练习工程，保留内置轮廓以便下次练习。")
         if path.is_symlink() or path.resolve() == self.photo.path.resolve():
             raise ValueError("请选择独立的工程文件，不能覆盖原图或符号链接。")
         if path == self.project_path and self._file_stamp(path) != self._project_stamp:
@@ -779,7 +784,7 @@ class MainWindow(
                 self.target.setCurrentIndex(self.target.findText(project.target))
                 self.target.setEditText(project.target)
                 self.illumination.setCurrentIndex(max(0, self.illumination.findText(project.illumination)))
-            name = "橄榄玄武岩薄片 · XPL" if project.image_path == ASSETS / "demo-thin-section.jpg" else project.image_path.name
+            name = "橄榄玄武岩薄片 · XPL" if self._is_demo else project.image_path.name
             self.image_title.setText(name)
             self.image_title.setToolTip(str(project.image_path))
             self.image_bar.setToolTip(str(project.image_path))
@@ -1143,6 +1148,8 @@ class MainWindow(
 
     def _refresh_details(self):
         grain = self._review_grain()
+        self.compare_btn.setVisible(self._is_demo)
+        self.compare_btn.setEnabled(grain is not None)
         measurement = next((m for m in self._measured.measurements if m.grain_id == self.selection), None) if self._measured else None
         self.confirm_btn.setEnabled(bool(grain and not grain.confirmed))
         for widget in (self.delete_btn, self.review_button, self.redraw_btn, self.split_btn, self.focus_btn, self.category_btn):

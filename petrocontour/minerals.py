@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QCompleter, QLineEdit, QSizePolicy
 
-from .controls import GlyphButton
+from .controls import GlyphButton, option_help
 from .mineral_notes import MINERAL_NOTES
 
 
@@ -58,4 +58,4 @@ def mineral_picker(extra=()):
     popup = combo.completer().popup()
     popup.setParent(combo, popup.windowFlags())
     combo.setToolTip("点击名称选择，点行末 ⓘ 查看说明。也可输入“辉石”筛选，或自行命名。颗粒分类请用右侧“设置类别”。")
-    return combo
+    return option_help(combo, "target")

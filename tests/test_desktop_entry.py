@@ -88,6 +88,7 @@ def test_mineral_substring_custom_and_category_picker(desk, monkeypatch):
 
     def accept(dialog):
         choice = dialog.findChild(QComboBox, "mineralPicker")
+        assert dialog.findChild(QAbstractButton, "info_target") is None
         assert choice.findText("Pl-1") >= 0 and choice.findText("磷灰石") >= 0
         assert choice.currentText() == "亮颗粒"
         choice.setCurrentText("磷灰石")
@@ -423,14 +424,20 @@ def test_clear_mineral_button_inside_editor_and_reselect(desk):
 
 
 @pytest.mark.parametrize(("topic", "expected"), [
-    ("target", "Fe 富集区"), ("illumination", "XPL"), ("spacing", "0.5"),
+    ("target", "Plagioclase"), ("illumination", "XPL"), ("spacing", "0.5"),
     ("automatic", "20 px²"), ("mask", "单通道"),
 ])
 def test_context_help_opens_local_popups_without_changing_the_project(desk, topic, expected):
     w, photo = desk
     assert w._open_photo(photo)
     trigger = w.findChild(QAbstractButton, "info_" + topic)
-    QTest.mouseClick(trigger, Qt.MouseButton.LeftButton)
+    if topic in ("target", "illumination"):
+        assert trigger is None
+        field = getattr(w, topic)
+        row = field.findText("斜长石") if topic == "target" else 0
+        _click_option(_expand(field), row, info=True)
+    else:
+        QTest.mouseClick(trigger, Qt.MouseButton.LeftButton)
     QApplication.processEvents()
     dialog = w.findChild(QDialog, "fieldHelp")
     assert dialog.isVisible()
@@ -550,16 +557,16 @@ def test_single_row_image_toolbar_and_embedded_help_hit_targets(desk, width):
     for button in [*w.layer.group.buttons(), *bar.buttons, bar.pan]:
         assert button.width() >= button.fontMetrics().horizontalAdvance(button.text())
         assert abs(button.mapTo(bar, button.rect().center()).y() - bar.rect().center().y()) <= 2
-    for key, field in [("target", w.target), ("illumination", w.illumination), ("automatic", w.auto_btn),
+    for key, field in [("automatic", w.auto_btn),
                        ("spacing", w.spacing_btn), ("mask", w.mask_btn)]:
         info = w.findChild(QAbstractButton, "info_" + key)
         assert info.parentWidget() is field.parentWidget()
         assert field.geometry().contains(info.geometry())
         assert w.childAt(info.mapTo(w, info.rect().center())) is info
-    info = w.findChild(QAbstractButton, "info_target")
+    for key in ("target", "illumination"):
+        assert w.findChild(QAbstractButton, "info_" + key) is None
     clear = w.target.lineEdit().clear_button
-    assert clear.mapTo(w, QPoint(clear.width(), 0)).x() < info.mapTo(w, QPoint()).x()
-    assert info.geometry().right() < w.target.width() - 18
+    assert clear.mapTo(w.target, QPoint(clear.width(), 0)).x() < w.target.width() - 22
 
 
 def test_browse_all_minerals_and_observations_without_editing_desk(desk):
@@ -572,11 +579,9 @@ def test_browse_all_minerals_and_observations_without_editing_desk(desk):
     w.illumination.setCurrentText("背散射电子（BSE）")
     assert w.save_current()
     assert len(MINERAL_NOTES) == 32 and len(OBSERVATION_NOTES) == 6
-    for key, control, entries in (("target", w.target, MINERAL_NOTES),
-                                  ("illumination", w.illumination, OBSERVATION_NOTES)):
+    for control, entries in ((w.target, MINERAL_NOTES), (w.illumination, OBSERVATION_NOTES)):
         assert tuple(control.itemText(i) for i in range(control.count())) == tuple(entries)
-        trigger = w.findChild(QAbstractButton, "info_" + key)
-        QTest.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        _click_option(_expand(control), control.findText(control.currentText()), info=True)
         dialog = QApplication.activeModalWidget()
         assert isinstance(dialog, FieldHelp) and dialog.browser.currentText() == control.currentText()
         assert not control.view().isVisible()
@@ -602,11 +607,13 @@ def test_custom_mineral_and_preimport_help_are_safe(desk):
     w.findChild(QAbstractButton, "info_automatic").click()
     assert QApplication.activeModalWidget().windowTitle() == "一键分割并计算"
     QApplication.activeModalWidget().reject()
+    QApplication.processEvents()
     assert w._open_photo(photo)
     w.target.setCurrentText("Fe 富集区")
-    w.findChild(QAbstractButton, "info_target").click()
+    QApplication.processEvents()
+    _click_option(_expand(w.target), 0, info=True)
     dialog = QApplication.activeModalWidget()
-    assert dialog.browser.currentIndex() == 0
+    dialog.browser.setCurrentIndex(0)
     assert any("Fe 富集区" in label.text() for label in dialog.findChildren(QLabel))
     dialog.reject()
     assert w.project.target == "Fe 富集区" and not w.project.grains
@@ -626,7 +633,77 @@ def test_rounded_workspace_and_popups_have_opaque_content_and_square_maximized_f
     w.showNormal()
     QApplication.processEvents()
     assert alpha(w, 0, 0) == 0
-    w.findChild(QAbstractButton, "info_illumination").click()
+    _click_option(_expand(w.illumination), 2, info=True)
     dialog = QApplication.activeModalWidget()
     assert alpha(dialog, 0, 0) == 0 and alpha(dialog, 10, 35) == 255
     dialog.reject()
+
+
+def test_practice_comparison_is_read_only_and_tracks_current_outline(desk, monkeypatch):
+    from petrocontour.canvas import _path
+    from petrocontour.practice import PHOTO, PracticeComparison
+
+    w, photo = desk
+    w.open_demo()
+    template = PHOTO.with_suffix(".pcproj")
+    original = load_project(template)
+    assert w.project == original and w.project_path is None and w.selection == "G0001"
+    assert w.compare_btn.isVisible()
+    for grain in original.grains:
+        w._select(grain.id)
+        w.compare_btn.click()
+        QApplication.processEvents()
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, PracticeComparison) and len(dialog.panes) == 3
+        assert all(pane.isVisible() and not pane.partial for pane in dialog.panes)
+        before = [pane.grab().toImage() for pane in dialog.panes]
+        dialog.toggle.click()
+        for pane, image in zip(dialog.panes, before):
+            assert not pane.show_outline and pane.grab().toImage() != image
+        dialog.reject()
+        QApplication.processEvents()
+        assert w.project == original and not w.dirty and w.selection == grain.id
+
+    points = list(original.grains[-1].polygon.points)
+    x, y = points[0]
+    points[0] = (x, y - 3)
+    w._edit_polygon("G0004", tuple(points))
+    w.compare_btn.click()
+    dialog = QApplication.activeModalWidget()
+    assert all(pane.outline == _path(points) for pane in dialog.panes)
+    dialog.reject()
+    assert w.dirty and not w.project.grains[-1].confirmed
+    with monkeypatch.context() as guard:
+        guard.setattr(ui, "save_project", lambda *_: pytest.fail("attempt to overwrite packaged project"))
+        with pytest.raises(ValueError, match="另存"):
+            w._write_project(template)
+    w._write_project(photo.parent / "修订副本.pcproj")
+    assert load_project(w.project_path) == w.project and load_project(template) == original
+    w._open_project(template)
+    assert w.project_path is None and w.project == original
+    assert w._open_photo(photo) and w.compare_btn.isHidden()
+
+
+def test_overview_preserves_small_grain_and_all_editable_vertices(desk, monkeypatch):
+    w, _ = desk
+    w.open_demo()
+    w._select("G0004")
+    canvas = w.canvas
+    canvas.fit_image()
+    grain = w.project.grains[-1]
+    marks = []
+    monkeypatch.setattr(canvas, "_draw_point", lambda painter, point, color, radius: marks.append(point))
+    canvas.set_calibration_visible(False)
+    canvas.grab()
+    assert not marks
+    first = canvas._to_view(grain.polygon.points[0])
+    canvas._refresh_cursor(first)
+    canvas.grab()
+    assert marks == [first]
+    marks.clear()
+    canvas._refresh_cursor()
+    w.focus_btn.click()
+    canvas.grab()
+    assert len(marks) > 1
+    assert all(canvas._vertex_at(canvas._to_view(p)) == i for i, p in enumerate(grain.polygon.points))
+    assert not w.dirty

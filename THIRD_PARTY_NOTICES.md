@@ -7,8 +7,16 @@ The Windows installer includes the Python runtime, PySide6 Essentials and Shibok
 - Matplotlib 3.10.7 and its dependencies provide vector CSD charts. Openpyxl 3.1.5 and et-xmlfile provide XLSX import. The package includes the applicable notices from their distribution metadata.
 - Python is distributed under the PSF license and the additional licenses included with the runtime.
 
-## Demo photo
+## Practice photomicrographs
 
-Lai Wen, Jiang Jingxin, Qiu Jiansheng, Yu Jinhai, and Hu Xiumian. *A photomicrograph dataset of rocks for petrology teaching at Nanjing University*. Science Data Bank, 2020. Photo `火32橄榄玄武岩1-2.jpg`, reused as `demo-thin-section.jpg` with the publisher's original image bytes.
+Lai Wen, Jiang Jingxin, Qiu Jiansheng, Yu Jinhai, and Hu Xiumian. *A photomicrograph dataset of rocks for petrology teaching at Nanjing University*. Science Data Bank, 2020. Original image bytes are distributed under the following filenames.
+
+| Source photograph | Packaged filename |
+| --- | --- |
+| 火32橄榄玄武岩1-2.jpg | demo-thin-section.jpg |
+| 火32橄榄玄武岩1-1.jpg | demo-ppl.jpg |
+| 火32橄榄玄武岩1-5.jpg | demo-xpl45.jpg |
+
+PetroContour supplies the four teaching outlines, calibration and approximate alignment. The comparison window transforms and crops the display only. The dataset authors did not provide these annotations.
 
 [Dataset](https://doi.org/10.11922/sciencedb.j00001.00097) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

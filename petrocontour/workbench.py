@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
 
 from .analysis_session import compute_results, scoped_grains
 from .core import Polygon
-from .controls import WithHelp
 from .minerals import mineral_picker
 from .window_frame import SurfaceDialog
 from .csd_segmentation import SegmentationConfig, SegmentationLimitError
@@ -102,9 +101,8 @@ class WorkbenchMixin:
         choice.setToolTip("选已有类别、常见矿物或输入新类别。变更只作用于所选颗粒。")
         choice.setCurrentIndex(choice.findText(self._review_grain().category))
         choice.lineEdit().setPlaceholderText("选择矿物或输入类别")
-        lookup = WithHelp(dialog, choice, "target")
-        lookup.setMinimumWidth(212)
-        form.addRow(f"为所选 {len(selected)} 颗设置类别", lookup)
+        choice.setMinimumWidth(212)
+        form.addRow(f"为所选 {len(selected)} 颗设置类别", choice)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._set_categories(selected, choice.currentText().strip())
 
