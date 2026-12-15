@@ -40,6 +40,11 @@ def _level_text(value):
     return f"{value:.10g}"
 
 
+def _sample_colors(samples):
+    groups = {}
+    return tuple(groups.setdefault(s.mineral or i, len(groups)) for i, s in enumerate(samples))
+
+
 def _label(text, style="subtle"):
     field = QLabel(text, objectName=style)
     field.setTextFormat(Qt.TextFormat.PlainText)
@@ -73,6 +78,7 @@ class _Sample:
     level: float
     x: int
     y: int
+    mineral: str = ""
 
 
 class _GrayCanvas(AnnotationCanvas):
@@ -119,8 +125,11 @@ class _GrayCanvas(AnnotationCanvas):
         self.update()
 
     def set_overlay(self, class_map, class_count, visible_class=None):
-        if class_map is self._class_map and visible_class == self._visible_class:
+        palette = _sample_colors(self._markers)
+        if (class_map is self._class_map and visible_class == self._visible_class
+                and getattr(self, "_color_keys", None) == palette):
             return
+        self._color_keys = palette
         self._class_map = class_map
         self._visible_class = visible_class
         self._overlay_preview = None
@@ -128,7 +137,7 @@ class _GrayCanvas(AnnotationCanvas):
         self._palette = np.zeros((class_count + 1, 4), dtype=np.uint8)
         for index in range(class_count):
             if visible_class is None or index == visible_class:
-                color = _color(index)
+                color = _color(palette[index] if palette else index)
                 self._palette[index + 1] = color.red(), color.green(), color.blue(), 116
         if class_map is not None:
             height, width = class_map.shape
@@ -179,7 +188,7 @@ class _GrayCanvas(AnnotationCanvas):
             pen = QPen(QColor("#f4f8f5") if index == self._active else QColor("#102025"), 1.5)
             pen.setCosmetic(True)
             painter.setPen(pen)
-            painter.setBrush(_color(index))
+            painter.setBrush(_color(self._color_keys[index]))
             radius = (5.5 if index == self._active else 4.0) / self._zoom
             painter.drawEllipse(QPointF(marker.x + 0.5, marker.y + 0.5), radius, radius)
 
@@ -207,7 +216,7 @@ class _Worker(QThread):
 
 
 class GraySamplingDialog(SurfaceDialog):
-    def __init__(self, photo, roi=None, parent=None, *, apply=None):
+    def __init__(self, photo, roi=None, parent=None, *, apply=None, targets=()):
         super().__init__(parent)
         self.setWindowTitle("灰度取样识别")
         self.resize(1060, 690)
@@ -215,6 +224,7 @@ class GraySamplingDialog(SurfaceDialog):
         self.photo = photo
         self.roi = roi
         self._apply = apply
+        self.targets = tuple(targets)
         self.pixels = open_gray(photo.path)
         if self.pixels.shape != (photo.height, photo.width):
             raise ValueError("原图灰度尺寸与工作台的定向图像不一致，请重新加载。")
@@ -286,17 +296,35 @@ class GraySamplingDialog(SurfaceDialog):
         panel = QVBoxLayout(inspector)
         panel.setContentsMargins(11, 11, 11, 10)
         panel.addWidget(_label("色阶样点", "section"))
-        instructions = _label("在原图点击取样。双击表中的灰度值可修订。")
+        instructions = _label("先选矿物，再点图。可多次取样，表中可改归属。" if self.targets
+                              else "在原图点击取样。双击表中的灰度值可修订。")
         instructions.setWordWrap(True)
         panel.addWidget(instructions)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(("灰度值", "原图像素 x, y", "匹配 px", "有效区 %"))
+        self.target_picker = QComboBox()
+        self.target_picker.addItems(self.targets)
+        self.target_picker.addItem("不指定 · 按灰度")
+        self.target_picker.setAccessibleName("下一样点的矿物")
+        self.target_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        if self.targets:
+            next_sample = QFormLayout()
+            next_sample.addRow("下一样点", self.target_picker)
+            panel.addLayout(next_sample)
+        else:
+            self.target_picker.setParent(self)
+            self.target_picker.hide()
+        self.table = QTableWidget(0, 5 if self.targets else 4)
+        headers = ["灰度值", "坐标 x,y", "匹配 px", "有效区 %"]
+        self.table.setHorizontalHeaderLabels(headers + (["归属矿物"] if self.targets else []))
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
-        self.table.setMinimumWidth(335)
+        self.table.setMinimumWidth(392 if self.targets else 335)
+        if self.targets:
+            self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(4, 117)
+            self.table.verticalHeader().setDefaultSectionSize(37)
         self.table.itemChanged.connect(self._edit_sample)
         self.table.itemSelectionChanged.connect(self._update_preview)
         panel.addWidget(self.table, 1)
@@ -337,7 +365,8 @@ class GraySamplingDialog(SurfaceDialog):
         )
         note.setWordWrap(True)
         panel.addWidget(note)
-        guide = _label("生成颗粒时逐类过滤最小面积。二值导出按所有已匹配像素连通。")
+        guide = _label("同一矿物的不同色阶将合并后连通，分矿物过滤面积。相同灰度无法区分两种矿物。"
+                       if self.targets else "生成颗粒时逐类过滤最小面积。二值导出按所有已匹配像素连通。")
         guide.setWordWrap(True)
         panel.addWidget(guide)
         split.addWidget(inspector)
@@ -374,6 +403,10 @@ class GraySamplingDialog(SurfaceDialog):
             if not 0 < len(levels) == len(points) <= _MAX_SAMPLES:
                 return
             samples = [_Sample(float(v), int(x), int(y)) for v, (x, y) in zip(levels, points)]
+            names = settings.get("sample_targets", [])
+            if isinstance(names, list) and len(names) == len(samples):
+                samples = [_Sample(s.level, s.x, s.y, name if name in self.targets else "")
+                           for s, name in zip(samples, names)]
             if any(not math.isfinite(s.level) or not 0 <= s.x < self.photo.width
                    or not 0 <= s.y < self.photo.height for s in samples):
                 return
@@ -415,7 +448,9 @@ class GraySamplingDialog(SurfaceDialog):
         if len(self.samples) >= _MAX_SAMPLES:
             self.status.setText(f"最多保留 {_MAX_SAMPLES} 个不同灰度值。")
             return
-        self.samples.append(_Sample(level, x, y))
+        index = self.target_picker.currentIndex()
+        name = self.targets[index] if 0 <= index < len(self.targets) else ""
+        self.samples.append(_Sample(level, x, y, name))
         self._queue(selection=len(self.samples) - 1)
 
     def _refresh_table(self, selection=None):
@@ -425,7 +460,7 @@ class GraySamplingDialog(SurfaceDialog):
             for index, sample in enumerate(self.samples):
                 level = QTableWidgetItem(_level_text(sample.level))
                 swatch = QPixmap(12, 12)
-                swatch.fill(_color(index))
+                swatch.fill(_color(_sample_colors(self.samples)[index]))
                 level.setIcon(QIcon(swatch))
                 self.table.setItem(index, 0, level)
                 count = self.result.class_counts[index] if self.result else None
@@ -439,8 +474,26 @@ class GraySamplingDialog(SurfaceDialog):
                     item = QTableWidgetItem(value)
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     self.table.setItem(index, column, item)
+                if self.targets:
+                    choice = QComboBox()
+                    choice.addItems((*self.targets, "按灰度"))
+                    choice.setCurrentIndex(self.targets.index(sample.mineral)
+                                           if sample.mineral in self.targets else len(self.targets))
+                    choice.currentIndexChanged.connect(lambda pos, i=index: self._set_target(i, pos))
+                    self.table.setCellWidget(index, 4, choice)
             if 0 <= row < len(self.samples):
                 self.table.selectRow(row)
+        self._update_preview()
+
+    def _set_target(self, row, index):
+        sample = self.samples[row]
+        name = self.targets[index] if 0 <= index < len(self.targets) else ""
+        self.samples[row] = _Sample(sample.level, sample.x, sample.y, name)
+        with QSignalBlocker(self.table):
+            for i, key in enumerate(_sample_colors(self.samples)):
+                swatch = QPixmap(12, 12)
+                swatch.fill(_color(key))
+                self.table.item(i, 0).setIcon(QIcon(swatch))
         self._update_preview()
 
     def _edit_sample(self, item):
@@ -461,7 +514,7 @@ class GraySamplingDialog(SurfaceDialog):
                 item.setText(_level_text(previous.level))
             self.status.setText("请输入原图量程内的有效灰度值，并避免重复样点。")
             return
-        self.samples[index] = _Sample(new_level, previous.x, previous.y)
+        self.samples[index] = _Sample(new_level, previous.x, previous.y, previous.mineral)
         self._queue()
 
     def _delete(self):

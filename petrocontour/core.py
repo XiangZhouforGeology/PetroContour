@@ -68,10 +68,36 @@ def _ring(points: Sequence[Point]) -> tuple[Point, ...]:
 class Polygon:
     points: Sequence[Point]
     holes: Sequence[Sequence[Point]] = ()
+    # Other disconnected exteriors of this one measured section. Each owns its holes.
+    islands: tuple[Polygon, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "points", _ring(self.points))
         object.__setattr__(self, "holes", tuple(_ring(hole) for hole in self.holes))
+        object.__setattr__(self, "islands", tuple(self.islands))
+        if any(not isinstance(p, Polygon) or p.islands for p in self.islands):
+            raise ValueError("分离片段需要独立的外缘和孔洞，不能嵌套分组。")
+
+    @property
+    def parts(self):
+        if not self.islands:
+            return (self,)
+        return (Polygon(self.points, self.holes), *self.islands)
+
+    @classmethod
+    def from_parts(cls, parts):
+        first, *others = parts
+        return cls(first.points, first.holes, tuple(others)) if others else first
+
+    @property
+    def exterior_points(self):
+        if not self.islands:
+            return self.points
+        return (*self.points, *(point for part in self.islands for point in part.points))
+
+    @property
+    def rings(self):
+        return (self.points, *self.holes, *(ring for part in self.islands for ring in part.rings))
 
 
 @dataclass(frozen=True)
@@ -193,11 +219,18 @@ def _fill(points: Sequence[Point], x: int, y: int, w: int, h: int) -> np.ndarray
 
 
 def _mask(polygon: Polygon, w: int, h: int) -> tuple[int, int, np.ndarray]:
-    px, py = zip(*polygon.points)
+    px, py = zip(*polygon.exterior_points)
     x, y = max(0, math.floor(min(px))), max(0, math.floor(min(py)))
     right, bottom = min(w, math.ceil(max(px))), min(h, math.ceil(max(py)))
     if right <= x or bottom <= y:
         return x, y, np.zeros((0, 0), dtype=np.bool_)
+    if polygon.islands:
+        result = np.zeros((bottom - y, right - x), dtype=np.bool_)
+        for part in polygon.parts:
+            left, top, covered = _mask(part, w, h)
+            if covered.size:
+                result[top-y:top-y+covered.shape[0], left-x:left-x+covered.shape[1]] |= covered
+        return x, y, result
     result = _fill(polygon.points, x, y, right - x, bottom - y)
     for hole in polygon.holes:
         # A large connected phase can contain thousands of small voids.
@@ -217,7 +250,7 @@ def _mask(polygon: Polygon, w: int, h: int) -> tuple[int, int, np.ndarray]:
 
 
 def _bounds_overlap(polygon: Polygon, width: int, height: int) -> bool:
-    x, y = zip(*polygon.points)
+    x, y = zip(*polygon.exterior_points)
     return max(x) > 0 and min(x) < width and max(y) > 0 and min(y) < height
 
 
@@ -532,7 +565,7 @@ def write_summary(path: Path | str, analysis: Analysis) -> None:
 
 def draw_overlay(
     image: Image.Image, grains: Iterable[Grain], roi: Optional[Polygon] = None,
-    analysis: Optional[Analysis] = None,
+    analysis: Optional[Analysis] = None, *, labels=True,
 ) -> Image.Image:
     annotated = image.convert("RGB")
     canvas = ImageDraw.Draw(annotated)
@@ -544,7 +577,7 @@ def draw_overlay(
     measurements = {item.grain_id: item for item in analysis.measurements} if analysis else {}
 
     def trace(polygon: Polygon, color: str) -> None:
-        for ring in (polygon.points, *polygon.holes):
+        for ring in polygon.rings:
             canvas.line([*ring, ring[0]], fill=color, width=stroke)
 
     if roi:
@@ -558,6 +591,8 @@ def draw_overlay(
         else:
             color = "#6bf0cf"
         trace(grain.polygon, color)
+        if not labels:
+            continue
         x, y = grain.polygon.points[0]
         try:
             canvas.text((x + stroke, y + stroke), grain.id, fill=color, font=font,

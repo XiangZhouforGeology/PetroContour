@@ -96,7 +96,7 @@ class WorkbenchMixin:
             return
         selected = set(self._selected_review_ids()) or {self.selection}
         dialog, form = self._form("设置颗粒类别", "scope")
-        choice = mineral_picker([self.project.target, *(g.category for g in self.project.grains)])
+        choice = mineral_picker([*self.project.targets, *(g.category for g in self.project.grains)])
         choice.setAccessibleName("所选颗粒类别")
         choice.setToolTip("选已有类别、常见矿物或输入新类别。变更只作用于所选颗粒。")
         choice.setCurrentIndex(choice.findText(self._review_grain().category))
@@ -148,6 +148,11 @@ class WorkbenchMixin:
         if previous.get("median_kernel") in (1, 3, 5, 7):
             median.setCurrentIndex(median.findData(previous["median_kernel"]))
         form.addRow("寻找目标", method)
+        target = QComboBox()
+        target.addItem("按明暗或颜色命名")
+        target.addItems(self.project.targets)
+        if self.project.targets:
+            form.addRow("候选归属", target)
         form.addRow("阈值（0 到 255）", threshold)
         form.addRow("最小面积（px²）", minimum)
         form.addRow("最大面积（px²）", maximum)
@@ -159,7 +164,8 @@ class WorkbenchMixin:
                 return
             config = SegmentationConfig(method.currentData(), threshold.value(), minimum.value(),
                                         maximum.value() or None, median.currentData())
-            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi, config))
+            name = target.currentText() if target.currentIndex() > 0 else ""
+            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi, config, target=name))
 
     def _automatic(self):
         if self.project:
@@ -189,7 +195,8 @@ class WorkbenchMixin:
     def _apply_samples(self, dialog):
         row = dialog.table.currentRow() if dialog.scope.currentData() == "selected" else None
         args = dialog.result, [(s.x, s.y) for s in dialog.samples], dialog.minimum.value(), row
-        return self._run_segmentation(lambda: segment_samples(*args), parent=dialog)
+        targets = [s.mineral for s in dialog.samples]
+        return self._run_segmentation(lambda: segment_samples(*args, targets=targets), parent=dialog)
 
     def _run_segmentation(self, extract, *, parent=None):
         if not self.project:
@@ -318,7 +325,7 @@ class WorkbenchMixin:
                 self._track_project(written / "project.pcproj")
                 self.dirty = False
                 self._title()
-            self.notice(f"结果已保存 · {written}")
+            self.notice(f"已保存 · 透明轮廓 PNG 和可编辑 SVG 各含有编号、无编号两版 · {written}")
         return written
 
     def _update_result_state(self):

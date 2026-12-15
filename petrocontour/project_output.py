@@ -12,6 +12,7 @@ from PIL import Image, ImageColor
 from .core import _mask, _spreadsheet_text, draw_overlay, write_measurements, write_summary
 from .csd_export import write_csd_outputs
 from .csd_inputs import from_analysis
+from .outline_export import FILES as CONTOUR_FILES, write_contours
 from .csd_workflow import _write_grains
 from .project import ProjectError, load_project, photo_sha256, save_project
 from .review_masks import review_roi_mask
@@ -20,6 +21,7 @@ from .review_masks import review_roi_mask
 PALETTE = ("#63b5ff", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#53d3da", "#ef816a", "#c8e99a")
 MANIFEST = "petrocontour-results.json"
 ARTIFACTS = {
+    *CONTOUR_FILES, "segmentation_preview_unlabeled.jpg",
     "project.pcproj", "measurements.csv", "summary.csv", "categories.csv", "segmentation.png",
     "segmentation_preview.jpg", "csd_table.csv", "csd_curve.svg", "csd_metadata.json", "observed_grains.csv",
     "axis_ratios.csv", "shape_frequencies.csv", "shape_by_size.csv", "analysis.json", "shape_stability.csv",
@@ -128,9 +130,11 @@ def _render(folder, result, image):
         segmentation.putpalette([0, 0, 0] + [value for color in colors.values() for value in ImageColor.getrgb(color)])
     segmentation.save(folder / "segmentation.png")
     del segmentation, pixels, valid
-    overlay = draw_overlay(image, result.grains, project.roi, analysis)
-    overlay.thumbnail((1800, 1800))
-    overlay.save(folder / "segmentation_preview.jpg", quality=93)
+    write_contours(folder, result.grains, image.size)
+    for filename, labels in (("segmentation_preview.jpg", True), ("segmentation_preview_unlabeled.jpg", False)):
+        with draw_overlay(image, result.grains, project.roi, analysis, labels=labels) as overlay:
+            overlay.thumbnail((1800, 1800))
+            overlay.save(folder / filename, quality=93)
     (folder / "analysis.json").write_text(
         json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8",
     )

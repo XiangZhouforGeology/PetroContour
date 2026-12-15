@@ -157,7 +157,7 @@ def split_grain(
 
 def merge_grains(
     polygons: Iterable[Polygon], width: int, height: int, max_gap: int = 0,
-    roi: Polygon | None = None, *, exclude: Iterable[Polygon] = (),
+    roi: Polygon | None = None, *, exclude: Iterable[Polygon] = (), allow_disjoint=False,
 ) -> Polygon:
     """Merge exact union pixels, adding only explicitly permitted nearest bridges.
 
@@ -172,14 +172,31 @@ def merge_grains(
         raise ValueError("合并间隙须为非负整数像素数。") from None
     if maximum < 0 or isinstance(max_gap, bool):
         raise ValueError("合并间隙须为非负整数像素数。")
+    polygons = tuple(polygons)
     x, y, union = _union_window(polygons, width, height)
     if maximum:
         x, y, union = _pad_window(x, y, union, maximum, width, height)
     allowed = np.ones_like(union) if roi is None else _allowed_window(roi, x, y, union.shape, width, height)
     if np.any(union & ~allowed):
         raise ValueError("所选颗粒包含有效分析区外的像素。")
-    for barrier in exclude:
-        allowed &= union | ~_allowed_window(barrier, x, y, union.shape, width, height)
+    if not maximum and allow_disjoint:
+        # Keep gaps empty, including any younger phase occupying the gap.
+        # Preserve the original vector nodes and lead order for separated boxes.
+        parts = [part for polygon in polygons for part in polygon.parts]
+        bounds = []
+        for part in parts:
+            xx, yy = zip(*part.points)
+            bounds.append((min(xx), min(yy), max(xx), max(yy)))
+        if len(parts) <= 256 and all(
+            max(a-x2, x1-c, b-y2, y1-d) >= 1
+            for i, (a, b, c, d) in enumerate(bounds)
+            for x1, y1, x2, y2 in bounds[:i]
+        ):
+            return Polygon.from_parts(parts)
+        return Polygon.from_parts(_polygons(union, x, y))
+    if maximum:
+        for barrier in exclude:
+            allowed &= union | ~_allowed_window(barrier, x, y, union.shape, width, height)
     components = _component_spans(union)
     while len(components) > 1:
         if not maximum:
@@ -232,6 +249,55 @@ def _boundary_contact(left, right):
     return any(_segments_meet(a, b, c, d) for a, b in _edges(left) for c, d in right_edges)
 
 
+def edit_ring(polygon, ring_index, points, width, height):
+    """Apply one vertex edit. Inspect changed edges instead of all edge pairs."""
+    parts = list(polygon.parts)
+    if not 0 <= ring_index < len(polygon.rings):
+        raise ValueError("选择的轮廓已变化。")
+    for part_index, part in enumerate(parts):
+        if ring_index < len(part.rings):
+            break
+        ring_index -= len(part.rings)
+    rings = list(part.rings)
+    old = rings[ring_index]
+    if len(set(points)) < 3:
+        raise ValueError("每条闭合曲线至少保留三个不同的顶点。")
+    new = Polygon(points).points
+    edges = _edges(new)
+    original = set(_edges(old))
+    for i, (a, b) in enumerate(edges):
+        if (a, b) in original:
+            continue
+        if a == b:
+            raise ValueError("相邻顶点不能重合。")
+        if any(_segments_meet(a, b, c, d) for j, (c, d) in enumerate(edges)
+               if (j-i) % len(edges) not in (0, 1, len(edges)-1)):
+            raise ValueError("移动后轮廓会自交，已保留原边界。")
+        for other_index, other in enumerate(polygon.parts):
+            for j, contour in enumerate(other.rings):
+                if other_index == part_index and j == ring_index:
+                    continue
+                if any(_segments_meet(a, b, c, d) for c, d in _edges(contour)):
+                    raise ValueError("该边线会穿过孔洞或其他片段。")
+    rings[ring_index] = new
+    updated = Polygon(rings[0], rings[1:])
+    if not pixel_area(updated, width, height):
+        raise ValueError("轮廓未覆盖原图中的像素。")
+    if any(not _contains_point(updated.points, h[0]) for h in updated.holes):
+        raise ValueError("请将孔洞保留在外轮廓以内。")
+    if ring_index and (not pixel_area(Polygon(new), width, height)
+                       or any(_contains_point(h, new[0]) or _contains_point(new, h[0])
+                              for j, h in enumerate(rings) if j and j != ring_index)):
+        raise ValueError("孔洞需要有效面积，不能与其他孔洞重叠。")
+    parts[part_index] = updated
+    if polygon.islands:
+        x, y, mask = _mask(updated, width, height)
+        for j, other in enumerate(parts):
+            if part_index != j and (mask & _allowed_window(other, x, y, mask.shape, width, height)).any():
+                raise ValueError("同一颗粒的不同片段不能相互重叠。")
+    return Polygon.from_parts(parts)
+
+
 def add_hole(
     polygon: Polygon, ring: Iterable[Point] | Polygon, width: int, height: int,
 ) -> Polygon:
@@ -240,6 +306,14 @@ def add_hole(
     if isinstance(ring, Polygon) and ring.holes:
         raise ValueError("单个孔洞轮廓不能包含其他环。")
     contour = Polygon(ring.points if isinstance(ring, Polygon) else tuple(ring)).points
+    if polygon.islands:
+        parts = list(polygon.parts)
+        for i, part in enumerate(parts):
+            if (_contains_point(part.points, contour[0])
+                    and not any(_contains_point(h, contour[0]) for h in part.holes)):
+                parts[i] = add_hole(part, contour, width, height)
+                return Polygon.from_parts(parts)
+        raise ValueError("请在某个片段内部绘制孔洞。")
     if contour[0] == contour[-1]:
         contour = contour[:-1]
     segments = _edges(contour)
@@ -274,6 +348,14 @@ def remove_hole(polygon: Polygon, hole_index: int) -> Polygon:
         selected = index(hole_index)
     except TypeError:
         raise ValueError("请选择要去除的孔洞。") from None
+    if polygon.islands and not isinstance(hole_index, bool) and selected >= 0:
+        parts = list(polygon.parts)
+        for i, part in enumerate(parts):
+            if selected < len(part.holes):
+                parts[i] = remove_hole(part, selected)
+                return Polygon.from_parts(parts)
+            selected -= len(part.holes)
+        raise ValueError("孔洞序号无效。")
     if isinstance(hole_index, bool) or not 0 <= selected < len(polygon.holes):
         raise ValueError("请选择要去除的有效孔洞。")
     return Polygon(polygon.points, polygon.holes[:selected] + polygon.holes[selected + 1:])
@@ -349,6 +431,8 @@ def simplify_polygon(
     _dimensions(width, height)
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("简化容差须为非负有限像素长度。")
+    if polygon.islands:
+        return Polygon.from_parts(simplify_polygon(p, width, height, tolerance) for p in polygon.parts)
     original_rings = (polygon.points, *polygon.holes)
     rasters = [_mask(Polygon(ring), width, height) for ring in original_rings]
     original_count = sum(map(len, original_rings))

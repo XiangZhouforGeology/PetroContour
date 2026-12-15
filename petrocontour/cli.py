@@ -90,7 +90,8 @@ def main(argv=None):
             results = work / "岩相分析.zip"
             export_analysis(results, restored, window.photo.image, window.analysis)
             with ZipFile(results) as archive:
-                if archive.testzip() is not None or len(archive.namelist()) != 4:
+                if archive.testzip() is not None or not {"contours.svg", "contours-numbered.png",
+                                                         "轮廓叠加.png"} <= set(archive.namelist()):
                     return 4
             fixture = work / "灰度采样.tif"
             gray = Image.new("I;16", (8, 4), 1024)
@@ -143,6 +144,15 @@ def main(argv=None):
                 return 9
             if not (folder / "csd_curve.svg").is_file():
                 return 10
+            from .vector_input import read_vectors
+            from .rule_split import rectangular_split
+
+            imported = read_vectors((folder / "contours.svg").read_bytes())
+            if ([p for _, p in imported.items] != [g.polygon for g in auto.grains]
+                    or not (folder / "contours-numbered.png").is_file()):
+                return 26
+            if len(rectangular_split(Polygon(((2, 2), (32, 2), (32, 32), (2, 32))), 80, 60)) != 3:
+                return 27
             if compute_results(saved, photo.image.size).rows != analysis.rows:
                 return 11
             window.dirty = False

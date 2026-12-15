@@ -107,7 +107,7 @@ class PracticeComparison(SurfaceDialog):
         row = QHBoxLayout()
         row.setSpacing(10)
         layout.addLayout(row, 1)
-        outline = _path(grain.polygon.points, grain.polygon.holes)
+        outline = _path(grain.polygon.points, grain.polygon.rings[1:])
         self.panes = []
         for reference in VIEWS:
             pane = _ComparisonPane(reference, outline)

@@ -102,7 +102,10 @@ def test_export_package_preserves_reproducibility_and_pending_status(tmp_path, r
     export_analysis(export_path, research_project, image, analysis)
     with ZipFile(export_path) as archive:
         assert archive.testzip() is None
-        assert set(archive.namelist()) == {"颗粒测量.csv", "区域汇总.csv", "轮廓叠加.png", "轮廓与分析元数据.json"}
+        assert set(archive.namelist()) == {
+            "颗粒测量.csv", "区域汇总.csv", "轮廓叠加.png", "轮廓叠加-无编号.png", "轮廓与分析元数据.json",
+            "contours.svg", "contours-numbered.svg", "contours.png", "contours-numbered.png",
+        }
         metadata = json.loads(archive.read("轮廓与分析元数据.json"))
         assert metadata["source_image"] == "玄武岩原图.png"
         assert metadata["source_sha256"] == research_project.sha256

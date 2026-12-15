@@ -3,15 +3,17 @@
 from dataclasses import replace
 from math import hypot
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QLabel, QMenu, QSpinBox, QToolButton
 
+from .core import Polygon
 from .review_geometry import (
     add_hole, clip_polygon, merge_grains, pixel_area, remove_hole, simplify_polygon, split_grain,
 )
 
 
 def _bounds(polygon):
-    x, y = zip(*polygon.points)
+    x, y = zip(*polygon.exterior_points)
     return min(x), min(y), max(x), max(y)
 
 
@@ -30,8 +32,10 @@ class ReviewEditMixin:
         self.review_menu.addAction("重新圈定这颗", self._start_redraw)
         self.review_menu.addAction("设置颗粒类别…", self._assign_category)
         self.review_menu.addAction("沿线细分", self._start_review_cut)
+        self.review_menu.addAction("矩形规则细分…", self._choose_rule_split)
         self.review_menu.addAction("带间隔细分…", self._configure_review_cut)
-        self.review_menu.addAction("与附近颗粒合并…", self._choose_review_merge)
+        self.review_menu.addAction("合并颗粒（可不相接）…", self._choose_review_merge)
+        self.ungroup_action = self.review_menu.addAction("将分离片段拆回独立颗粒", self._unmerge_parts)
         self.review_menu.addSeparator()
         self.review_menu.addAction("绘制内部孔洞", self._start_review_hole)
         self.remove_hole_action = self.review_menu.addAction("填回已有孔洞…", self._choose_remove_hole)
@@ -48,7 +52,13 @@ class ReviewEditMixin:
 
     def _sync_review_edit_menu(self):
         grain = self._review_grain()
-        self.remove_hole_action.setEnabled(bool(grain and grain.polygon.holes))
+        multiple = len(self._selected_review_ids()) > 1
+        for action in self.review_menu.actions():
+            action.setEnabled(not multiple or action.text().startswith(("设置颗粒类别", "合并颗粒")))
+        if multiple:
+            return
+        self.remove_hole_action.setEnabled(bool(grain and any(p.holes for p in grain.polygon.parts)))
+        self.ungroup_action.setEnabled(bool(grain and grain.polygon.islands))
         self.clip_action.setEnabled(bool(grain and self.project.roi))
 
     def _configure_review_cut(self):
@@ -60,6 +70,25 @@ class ReviewEditMixin:
         form.addRow("总宽度", width)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._start_review_cut(gap=width.value())
+
+    def _choose_rule_split(self):
+        from .outline_preview import RuleDialog
+
+        grain = self._review_grain()
+        if not grain:
+            return
+        if len(self._selected_review_ids()) > 1:
+            self.notice("请单选需要按规则细分的颗粒。")
+            return
+        dialog = RuleDialog(self, grain)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.items:
+            detail = dialog.description()
+            self._replace_review_grains(
+                grain, {grain.id}, [polygon for _, polygon in dialog.items],
+                f"{grain.id} 规则细分为 {len(dialog.items)} 颗 · {detail} · 请逐颗复核。",
+                annotation=f"{grain.id} 规则细分 · {detail}",
+            )
+        dialog.deleteLater()
 
     def _start_review_cut(self, *, gap=0):
         if self._review_grain() is not None:
@@ -90,6 +119,8 @@ class ReviewEditMixin:
         if grain is None:
             return
         bounds = _bounds(grain.polygon)
+        selected = set(self._selected_review_ids()) - {grain.id}
+        partners = [g for g in self.project.grains if g.id in selected]
         ordered = sorted(
             ((_distance(bounds, g.polygon), g) for g in self.project.grains if g.id != grain.id),
             key=lambda pair: (pair[0], pair[1].id),
@@ -99,31 +130,44 @@ class ReviewEditMixin:
             return
         dialog, form = self._form(f"合并颗粒 {grain.id}")
         targets = QComboBox()
-        for distance, candidate in ordered[:20]:
-            targets.addItem(f"{candidate.id} · {candidate.category} · 外框间距 {distance:.1f} px", candidate.id)
-        form.addRow("附近颗粒", targets)
+        if partners:
+            form.addRow(QLabel(f"已选择 {len(partners)+1} 颗。合并为一个编号，按一颗测量。"))
+        else:
+            for distance, candidate in ordered:
+                targets.addItem(f"{candidate.id} · {candidate.category} · 外框间距 {distance:.1f} px", candidate.id)
+            form.addRow("另一颗", targets)
         gap = QSpinBox(minimum=0, maximum=50, value=0)
-        gap.setToolTip("允许填补的最多间隔像素。设为 0 时只合并接触或重叠的颗粒。")
+        gap.setSpecialValueText("保留间隙（推荐）")
+        gap.setToolTip("设为 0 可跨任意距离合并，不填补空白。正数会尝试添加桥接像素。")
         form.addRow("桥接上限（px）", gap)
-        form.addRow(QLabel(f"合并后沿用 {grain.id} 的类别和编号"))
+        form.addRow(QLabel("保留间隙时只计实际片段面积。轴长按全部片段的空间分布估算。"
+                           "设为正数会填入桥接像素。", wordWrap=True))
+        form.addRow(QLabel(f"沿用主颗粒 {grain.id} 的类别「{grain.category}」。", wordWrap=True,
+                           textFormat=Qt.TextFormat.PlainText))
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            partner = next(g for g in self.project.grains if g.id == targets.currentData())
-            self._apply_review_merge(grain, partner, max_gap=gap.value())
+            if not partners:
+                partners = [next(g for g in self.project.grains if g.id == targets.currentData())]
+            self._apply_review_merge(grain, *partners, max_gap=gap.value())
 
-    def _apply_review_merge(self, grain, partner, *, max_gap=0):
-        selected = {grain.id, partner.id}
+    def _apply_review_merge(self, grain, *partners, max_gap=0):
+        selected = {grain.id, *(g.id for g in partners)}
         try:
             polygon = merge_grains(
-                (grain.polygon, partner.polygon), self.photo.width, self.photo.height,
-                max_gap=max_gap, roi=self.project.roi,
+                (g.polygon for g in (grain, *partners)), self.photo.width, self.photo.height,
+                max_gap=max_gap, roi=self.project.roi, allow_disjoint=True,
                 exclude=(g.polygon for g in self.project.grains if max_gap and g.id not in selected),
             )
         except (ValueError, RuntimeError) as error:
             self.fail("未能合并颗粒", error)
             return
         self._replace_review_grains(
-            grain, selected, (polygon,), f"{grain.id} 和 {partner.id} 已合并为待复核轮廓。",
+            grain, selected, (polygon,), f"已合并为 {grain.id} · {len(polygon.parts)} 个片段，按一颗测量，待复核。",
         )
+
+    def _unmerge_parts(self):
+        grain = self._review_grain()
+        if grain and grain.polygon.islands:
+            self._replace_review_grains(grain, {grain.id}, grain.polygon.parts, f"已拆开 {grain.id} 的各个片段。")
 
     def _start_review_hole(self):
         if self._review_grain() is not None:
@@ -145,11 +189,14 @@ class ReviewEditMixin:
 
     def _choose_remove_hole(self):
         grain = self._review_grain()
-        if grain is None or not grain.polygon.holes:
+        if not grain:
+            return
+        holes = [hole for p in grain.polygon.parts for hole in p.holes]
+        if not holes:
             return
         dialog, form = self._form(f"填回 {grain.id} 内部孔洞")
         choices = QComboBox()
-        for index, ring in enumerate(grain.polygon.holes):
+        for index, ring in enumerate(holes):
             x, y = zip(*ring)
             choices.addItem(f"孔洞 {index + 1}  ·  左上角 ({min(x):.1f}, {min(y):.1f})", index)
         form.addRow("孔洞", choices)
@@ -180,8 +227,8 @@ class ReviewEditMixin:
         if polygon == grain.polygon:
             self.notice("该容差下没有可安全移除的顶点。")
             return
-        before = len(grain.polygon.points) + sum(map(len, grain.polygon.holes))
-        after = len(polygon.points) + sum(map(len, polygon.holes))
+        before = sum(map(len, grain.polygon.rings))
+        after = sum(map(len, polygon.rings))
         self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已从 {before} 个顶点简化到 {after} 个。")
 
     def _clip_review_grain(self):
@@ -202,15 +249,18 @@ class ReviewEditMixin:
         if before == after:
             self.notice("该轮廓全部位于有效分析区内。")
             return
+        if grain.polygon.islands:
+            polygons = (Polygon.from_parts(polygons),)
         self._replace_review_grains(
             grain, {grain.id}, polygons, f"{grain.id} 已裁成 {len(polygons)} 个待复核轮廓，保留 {after} px²。",
         )
 
-    def _replace_review_grains(self, lead, removed_ids, polygons, message):
+    def _replace_review_grains(self, lead, removed_ids, polygons, message, *, annotation=""):
         self._record_revision(message)
         project = self.project
         partners = [grain for grain in project.grains if grain.id != lead.id and grain.id in removed_ids]
-        notes = [lead.review_note, *(f"{grain.id} · {grain.review_note}" for grain in partners if grain.review_note)]
+        notes = [lead.review_note, *(f"{grain.id} · {grain.review_note}" for grain in partners if grain.review_note),
+                 annotation]
         merged = replace(
             lead, polygon=polygons[0], confirmed=False,
             review_flagged=lead.review_flagged or any(grain.review_flagged for grain in partners),
@@ -221,8 +271,9 @@ class ReviewEditMixin:
             for grain in project.grains if grain.id == lead.id or grain.id not in removed_ids
         ]
         for polygon in polygons[1:]:
-            project.add_grain(polygon, confirmed=False, category=lead.category)
+            project.add_grain(polygon, confirmed=False, category=lead.category, review_note=annotation)
         self.selection = lead.id
+        self._select_review_row(lead.id)
         self.set_mode("select")
         self._refresh_annotations()
         self.notice(message)

@@ -271,6 +271,7 @@ class ResultDialog(SurfaceDialog):
         QShortcut("F1", self, activated=lambda: show_guide(
             self, "shape" if self.tabs and self.tabs.currentIndex() in (2, 3, 4) else "scope"))
         self.save = QPushButton("保存本次结果", objectName="primary")
+        self.save.setToolTip("同时输出有编号、无编号的透明 PNG 和可编辑 SVG 轮廓。")
         self.save.clicked.connect(self._save)
         top.addWidget(self.save)
         layout.addWidget(self.bar)
@@ -313,6 +314,12 @@ class ResultDialog(SurfaceDialog):
             action.clicked.connect(lambda _, m=mode: self._choose_scope(m))
             choose.addWidget(action)
         controls.addLayout(choose)
+        self.target_scope = QPushButton("只选目标矿物")
+        self.target_scope.clicked.connect(lambda: self._choose_scope("targets"))
+        self.target_scope.setEnabled(bool(set(project.targets) & colors.keys()))
+        self.target_scope.setToolTip("只勾选已分配到工程目标的类别。请先用取样分割，或用“设置类别”标注颗粒。")
+        self.target_scope.setVisible(bool(project.targets))
+        controls.addWidget(self.target_scope)
         self.classes.setCurrentRow(0)
         self.confirmed = QCheckBox("仅使用已确认颗粒", checked=options.confirmed_only)
         controls.addWidget(self.confirmed)
@@ -366,7 +373,9 @@ class ResultDialog(SurfaceDialog):
 
     def _choose_scope(self, mode):
         for index in range(self.classes.count()):
-            selected = mode == "all" or index == self.classes.currentRow()
+            name = self.classes.item(index).data(Qt.ItemDataRole.UserRole)
+            selected = (mode == "all" or (mode == "one" and index == self.classes.currentRow())
+                        or (mode == "targets" and name in self.owner.project.targets))
             self.classes.item(index).setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
 
     def _shape_selected(self):
@@ -412,7 +421,7 @@ class ResultDialog(SurfaceDialog):
     def _save(self):
         folder = self.owner._save_result(self.result, self)
         if folder is not None:
-            self.status.setText(f"已保存至 {folder}")
+            self.status.setText(f"已保存透明轮廓 PNG、可编辑 SVG 及测量结果 · {folder}")
 
     def _show_results(self, result):
         self.result = result
@@ -467,19 +476,24 @@ class ResultDialog(SurfaceDialog):
         preview_page = page(tabs, "分割预览")
         bar = QHBoxLayout()
         preview_page.addLayout(bar)
-        bar.addWidget(caption("仅显示本次纳入的类别与轮廓。点击颗粒即可回到原图修订。"), 1)
+        bar.addWidget(caption("点击颗粒返回原图修订。"), 1)
         self.preview = AnnotationCanvas()
         self.preview.show_subset(self.owner.canvas, (g.id for g in result.grains))
         self.preview.clip_to_roi = True
         self.preview.set_layer("mask")
         self.preview.selection_changed.connect(self._preview_pick)
-        overlay = QCheckBox("叠加原图")
-        overlay.toggled.connect(lambda active: self.preview.set_layer("overlay" if active else "mask"))
-        bar.addWidget(overlay)
+        self.preview_mode = QComboBox()
+        self.preview_mode.addItems(["分割图", "叠加原图", "仅轮廓线"])
+        self.preview_mode.currentIndexChanged.connect(self._preview_layer)
+        bar.addWidget(self.preview_mode)
+        self.preview_ids = QCheckBox("编号")
+        self.preview_ids.toggled.connect(self.preview.set_show_labels)
+        bar.addWidget(self.preview_ids)
         fit = QPushButton("适合窗口")
         fit.clicked.connect(self.preview.fit_image)
         bar.addWidget(fit)
         preview_page.addWidget(self.preview, 1)
+        preview_page.addWidget(caption("保存时同时输出有编号和无编号的透明 PNG、可编辑 SVG。轮廓线保留完整边界。"))
         warnings = page(tabs, "计算说明")
         info = QPlainTextEdit()
         info.setReadOnly(True)
@@ -504,6 +518,11 @@ class ResultDialog(SurfaceDialog):
     def _jump(self, index):
         self.focus_grain = self.result.grains[index.row()].id
         self.accept()
+
+    def _preview_layer(self, index):
+        self.preview.clip_to_roi = index != 2
+        self.preview.set_roi_visible(index != 2)
+        self.preview.set_layer(("mask", "overlay", "contours")[index])
 
     def _preview_pick(self, identifier):
         if identifier:

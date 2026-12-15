@@ -106,6 +106,8 @@ def compute_results(project, size):
         )
     if unreviewed:
         warnings.append(f"试算含 {unreviewed} 个待复核轮廓。颗粒边界及类别仍需核对。")
+    if any(g.polygon.islands for g in grains):
+        warnings.append("分离片段按同一颗粒计数，间隙不计面积。等效轴长和方向受各片段间距影响。")
     if not math.isclose(sum(m.area or 0 for m in analysis.measurements), summary.target_area, rel_tol=1e-10):
         warnings.append("存在重叠轮廓。面积占比按并集统计，粒径按轮廓计数，请检查重复颗粒。")
     if len({g.category for g in grains}) > 1:
@@ -133,9 +135,11 @@ def compute_results(project, size):
         petrocontour_version=__version__,
         input={"kind": "project", "name": project.image_path.name, "sha256": project.sha256,
                "specimen": project.specimen, "target": project.target, "illumination": project.illumination,
+               "targets": list(project.targets),
                "photo_dimensions_px": list(size), "segmentation": project.segmentation,
                "calibration": asdict(project.calibration) if project.calibration else None},
         options=asdict(options), categories=dict(Counter(g.category for g in grains)),
+        multipart_grains={g.id: len(g.polygon.parts) for g in grains if g.polygon.islands},
         pending_in_scope=unreviewed, excluded_by_scope=len(project.grains) - len(grains),
         area_fraction=summary.area_fraction, summary=asdict(summary),
         volume_minus_area_pp=(volume - summary.area_fraction) * 100 if volume is not None else None,

@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements, write_summary
+from .outline_export import write_contours
 
 
 class ProjectError(ValueError):
@@ -44,6 +45,11 @@ class ResultOptions:
         object.__setattr__(self, "edges", tuple(map(float, self.edges)))
 
 
+def target_names(text):
+    """Keep single-target projects readable and preserve the researcher's ordering."""
+    return tuple(dict.fromkeys(name.strip() for name in text.split("、") if name.strip()))
+
+
 @dataclass
 class Project:
     image_path: Path
@@ -67,8 +73,12 @@ class Project:
         # Match load_project even when Windows supplied an 8.3 alias or the caller changes cwd.
         self.image_path = Path(self.image_path).resolve()
 
-    def add_grain(self, polygon: Polygon, confirmed: bool = True, *, category="未分类") -> Grain:
-        grain = Grain(f"G{self.next_id:04d}", polygon, confirmed, category=category)
+    @property
+    def targets(self):
+        return target_names(self.target)
+
+    def add_grain(self, polygon: Polygon, confirmed: bool = True, *, category="未分类", review_note="") -> Grain:
+        grain = Grain(f"G{self.next_id:04d}", polygon, confirmed, category=category, review_note=review_note)
         self.next_id += 1
         self.grains.append(grain)
         return grain
@@ -82,7 +92,10 @@ def photo_sha256(path: Path) -> str:
 def _polygon_dict(polygon):
     if polygon is None:
         return None
-    return {"points": polygon.points, "holes": polygon.holes}
+    data = {"points": polygon.points, "holes": polygon.holes}
+    if polygon.islands:
+        data["islands"] = [_polygon_dict(part) for part in polygon.islands]
+    return data
 
 
 def _grain_record(grain):
@@ -106,7 +119,8 @@ def save_project(path: Path, project: Project, *, destination_dir=None, create_o
         image_path = str(project.image_path.resolve())
     calibration = project.calibration
     record = {
-        "schema_version": 2,
+        # Old readers must never silently lose all but the first fragment.
+        "schema_version": 3 if any(g.polygon.islands for g in project.grains) else 2,
         "options": asdict(project.options),
         "segmentation": project.segmentation,
         "image": {
@@ -161,16 +175,20 @@ def _points(vertices, minimum=3):
     return points
 
 
-def _polygon(record):
+def _polygon(record, *, multipart=False):
     if record is None:
         return None
-    return Polygon(_points(record["points"]), tuple(_points(hole) for hole in record.get("holes", ())))
+    extra = record.get("islands", [])
+    if not isinstance(extra, list) or (extra and not multipart):
+        raise ProjectError("此处不支持分离片段。")
+    return Polygon(_points(record["points"]), tuple(_points(hole) for hole in record.get("holes", ())),
+                   tuple(_polygon(part) for part in extra))
 
 
 def load_project(path: Path) -> Project:
     try:
         record = json.loads(path.read_text(encoding="utf-8-sig"))
-        if record["schema_version"] not in (1, 2):
+        if record["schema_version"] not in (1, 2, 3):
             raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
         if not isinstance(record.get("segmentation", {}), dict):
             raise ProjectError("项目中的分割参数无效。")
@@ -200,7 +218,7 @@ def load_project(path: Path) -> Project:
         identifiers = set()
         for item in record.get("grains", ()):
             grain_id = item["id"]
-            polygon = _polygon(item["polygon"])
+            polygon = _polygon(item["polygon"], multipart=record["schema_version"] >= 3)
             confirmed = item.get("confirmed", True)
             if not isinstance(grain_id, str) or not grain_id or grain_id in identifiers:
                 raise ProjectError("项目中有无效或重复的颗粒编号。")
@@ -234,10 +252,13 @@ def export_analysis(path, project, image, analysis):
         folder = Path(directory)
         write_measurements(folder / "颗粒测量.csv", analysis)
         write_summary(folder / "区域汇总.csv", analysis)
-        draw_overlay(image, project.grains, project.roi, analysis).save(folder / "轮廓叠加.png")
+        for name, labels in (("轮廓叠加.png", True), ("轮廓叠加-无编号.png", False)):
+            with draw_overlay(image, project.grains, project.roi, analysis, labels=labels) as overlay:
+                overlay.save(folder / name)
+        write_contours(folder, (g for g in project.grains if g.confirmed), image.size)
         calibration = project.calibration
         provenance = {
-            "schema_version": 1,
+            "schema_version": 2 if any(g.polygon.islands for g in project.grains) else 1,
             "coordinate_space": "EXIF-oriented source image pixel edges, origin top left",
             "angle_convention": "clockwise from +x, axial angle in [0, 180)",
             "size_definition": "equal-area ellipse from filled-region second moments",

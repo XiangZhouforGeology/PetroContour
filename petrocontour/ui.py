@@ -18,11 +18,12 @@ from .core import Calibration, Polygon, analyze, open_image, suggest_grains
 from .analysis_session import measure
 from .project_output import colors_for, open_photo_project
 from .workbench import WorkbenchMixin
-from .minerals import mineral_picker
+from .vector_review import VectorReviewMixin
+from .minerals import choose_targets, mineral_picker
 from .mineral_notes import OBSERVATION_NOTES
 from .guides import form_dialog, guide_button, show_guide
 from .window_frame import SurfaceDialog, WindowBar
-from .project import Project, export_analysis, load_project, photo_sha256, save_project
+from .project import Project, export_analysis, load_project, photo_sha256, save_project, target_names
 from .practice import PHOTO, PracticeComparison, load_practice
 from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
@@ -39,7 +40,7 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 IMAGE_FILTER = "二维岩相图像 (*.jpg *.jpeg *.png *.tif *.tiff *.bmp);;所有文件 (*)"
 STATUSES = {"complete": "完整", "edge": "触边", "pending": "待复核", "outside": "区外", "empty": "空轮廓"}
 TOOLS = {
-    "select": ("点选颗粒 / 拖动顶点", "V", "点颗粒看详情，拖动边界顶点可调整轮廓。"),
+    "select": ("点选颗粒 / 拖动顶点", "V", "Shift + 点选多颗 · 右击边线加点，右击顶点删除。"),
     "pan": ("平移视野", "H", "拖动图像平移，滚轮缩放。"),
     "calibrate": ("点两端标定比例尺", "S", "点图中标尺两端，输入这段线代表的实际长度。"),
     "roi": ("圈定分析区", "R", "点击添加顶点，双击或按 Enter 闭合。"),
@@ -127,7 +128,7 @@ class SizeHistogram(QWidget):
 
 class MainWindow(
     WorkbenchMixin, ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
-    QMainWindow,
+    VectorReviewMixin, QMainWindow,
 ):
     def __init__(self):
         super().__init__()
@@ -269,7 +270,12 @@ class MainWindow(
         self.illumination = QComboBox()
         self.illumination.addItems(list(OBSERVATION_NOTES))
         layout.addWidget(self.specimen)
-        layout.addWidget(self.target)
+        targets = QHBoxLayout()
+        targets.setSpacing(4)
+        targets.addWidget(self.target, 1)
+        self.multi_btn = button("多选", lambda: choose_targets(self), tip="同时选择多种矿物或元素，用于取样分割和分类")
+        targets.addWidget(self.multi_btn)
+        layout.addLayout(targets)
         self.illumination.setAccessibleName("观测方式")
         self.illumination.setToolTip("点击名称选择，点行末 ⓘ 查看观测方式和分割建议。")
         layout.addWidget(option_help(self.illumination, "illumination"))
@@ -289,10 +295,14 @@ class MainWindow(
         layout.addWidget(self.tools["roi"])
         layout.addWidget(frame("rule"))
         layout.addLayout(self._section("02   分割", "segment"))
+        self.target_hint = label("按明暗找候选，或点取灰度样点。", "subtle", True)
+        self.target_hint.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.target_hint)
         self.auto_btn = button("一键分割并计算", self._automatic, "primary",
                                "自动寻找占比较小的亮区或暗区。未标定时仅计算像素和轴比。")
         self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
         self.gray_sampling_btn = button("点取多组灰度…", self.open_gray_sampling)
+        self.gray_sampling_btn.setToolTip("每个目标可点多个灰度样点。同类连通后按颗粒测量。")
         self.mask_btn = button("导入类别或元素掩膜…", self._import_masks)
         layout.addWidget(WithHelp(self, self.auto_btn, "automatic"))
         self.segment_note = label("", "attention", True)
@@ -304,6 +314,7 @@ class MainWindow(
         layout.addLayout(self._section("03   复核与修订", "review"))
         for mode in ("select", "grain"):
             layout.addWidget(self.tools[mode])
+        self._build_vector_tools(layout)
         history = QHBoxLayout()
         self.undo_btn = button("撤销", self.undo, tip="撤销上一步 · Ctrl+Z")
         self.redo_btn = button("恢复", self.redo, tip="恢复撤销的步骤 · Ctrl+Y")
@@ -355,6 +366,11 @@ class MainWindow(
         self.canvas.image_file_dropped.connect(lambda path: self._open_photo(Path(path)))
         self.canvas.polygon_drawn.connect(self._accept_polygon)
         self.canvas.polygon_edited.connect(self._edit_polygon)
+        self.canvas.ring_edited.connect(self._edit_ring)
+        self.canvas.edit_hint.connect(self.notice)
+        self.canvas.selection_toggled.connect(self._toggle_grain)
+        self.canvas.copy_requested.connect(self._copy_vectors)
+        self.canvas.paste_requested.connect(self._paste_vectors)
         self.canvas.calibration_drawn.connect(self._accept_calibration)
         self.canvas.selection_changed.connect(self._select)
         self.canvas.deletion_requested.connect(self.delete_grain)
@@ -432,9 +448,10 @@ class MainWindow(
         layout.addLayout(actions)
         corrections = QHBoxLayout()
         self.redraw_btn = button("重新圈定", self._start_redraw, tip="画新边界替换所选颗粒的轮廓和孔洞，保留编号")
-        self.split_btn = button("细分", self._start_review_cut)
-        self.merge_btn = button("合并附近颗粒", self._choose_review_merge)
-        for widget in (self.redraw_btn, self.split_btn, self.merge_btn):
+        self.split_btn = button("沿线细分", self._start_review_cut)
+        self.rule_btn = button("规则细分…", self._choose_rule_split, tip="按矩形比例和方向试分，例如宽长比 1∶3 的斜长石")
+        self.merge_btn = button("合并颗粒…", self._choose_review_merge, tip="Shift 点选多颗。分离的片段可保留间隙并按一颗测量。")
+        for widget in (self.redraw_btn, self.split_btn, self.rule_btn, self.merge_btn):
             corrections.addWidget(widget)
         layout.addLayout(corrections)
         self._build_review_marks(layout)
@@ -561,7 +578,8 @@ class MainWindow(
         from .gray_dialog import GraySamplingDialog
 
         try:
-            dialog = GraySamplingDialog(self.photo, self.project.roi, self, apply=self._apply_samples)
+            dialog = GraySamplingDialog(self.photo, self.project.roi, self, apply=self._apply_samples,
+                                        targets=self.project.targets)
             dialog.restore_samples(self.project.segmentation)
         except (OSError, ValueError) as error:
             self.fail("无法读取灰度图像", error)
@@ -783,6 +801,8 @@ class MainWindow(
                 self.specimen.setText(project.specimen)
                 self.target.setCurrentIndex(self.target.findText(project.target))
                 self.target.setEditText(project.target)
+                self.target.lineEdit().setCursorPosition(0)
+                self._target_summary()
                 self.illumination.setCurrentIndex(max(0, self.illumination.findText(project.illumination)))
             name = "橄榄玄武岩薄片 · XPL" if self._is_demo else project.image_path.name
             self.image_title.setText(name)
@@ -792,7 +812,7 @@ class MainWindow(
         for widget in [
             *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.save_as_action, self.export_action,
             self.find_action, self.scale_menu, self.review_workspace_menu, self.records_menu,
-            self.save_btn, self.spacing_btn, self.auto_btn, self.mask_btn, self.layer,
+            self.save_btn, self.spacing_btn, self.auto_btn, self.mask_btn, self.layer, self.vector_btn,
         ]:
             widget.setEnabled(project is not None)
         self._title()
@@ -818,7 +838,18 @@ class MainWindow(
         return (self.target.currentText().strip(),
                 self.illumination.currentText() if self.illumination.currentIndex() > 0 else "")
 
+    def _target_summary(self):
+        names = target_names(self.target.currentText())
+        self.target.setToolTip(("目标 · " + "、".join(names)) if names else "可搜索或输入矿物、元素。点多选添加多个目标。")
+        self.multi_btn.setText(f"多选 {len(names)}" if len(names) > 1 else "多选")
+        self.gray_sampling_btn.setText("按矿物取样分割…" if names else "点取多组灰度…")
+        self.auto_btn.setText("按明暗自动分割" if names else "一键分割并计算")
+        self.target_hint.setText(f"已选 {len(names)} 个目标。按矿物取样可分类，自动分割只区分明暗。"
+                                 if names else "按明暗找候选，或点取灰度样点。")
+        self.target_hint.setToolTip("、".join(names))
+
     def _metadata_edited(self, *_):
+        self._target_summary()
         if not self.project:
             self.image_info.setText("已预选 · 仅用于新建工程" if any(self._observation_fields())
                                     else "未导入图像 · 可预选矿物和观测方式")
@@ -840,13 +871,13 @@ class MainWindow(
             self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
             self.canvas.set_annotations(
                 p.roi.points if p.roi else None,
-                [(g.id, g.polygon.points, g.polygon.holes, g.confirmed) for g in p.grains],
+                [(g.id, g.polygon.points, g.polygon.rings[1:], g.confirmed) for g in p.grains],
                 p.calibration_line,
                 roi_holes=p.roi.holes if p.roi else (),
             )
             if self.selection not in {g.id for g in p.grains}:
                 self.selection = None
-            self.canvas.set_selected(self.selection)
+            self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
             self.update_timer.start()
         self._sync_history_controls()
         self._update_result_state()
@@ -874,17 +905,24 @@ class MainWindow(
             self.notice("已设置有效分析区。")
         else:
             lead = self._review_grain()
-            category = lead.category if lead else (self.project.target[:80] or "未分类")
+            targets = self.project.targets
+            category = lead.category if lead else (targets[0][:80] if len(targets) == 1 else "未分类")
             self.selection = self.project.add_grain(polygon, category=category).id
+            self._select_review_row(self.selection)
             self.notice(f"已记录颗粒 {self.selection}。")
         self.set_mode("select")
         self._refresh_annotations()
 
     def _edit_polygon(self, grain_id, points):
+        self._edit_ring(grain_id, 0, points)
+
+    def _edit_ring(self, grain_id, ring_index, points):
+        from .review_geometry import edit_ring
+
         for i, grain in enumerate(self.project.grains):
             if grain.id == grain_id:
                 try:
-                    corrected = Polygon(points, grain.polygon.holes)
+                    corrected = edit_ring(grain.polygon, ring_index, points, *self.photo.image.size)
                 except ValueError as error:
                     self.fail("轮廓无效", error)
                     self._refresh_annotations()
@@ -1048,6 +1086,9 @@ class MainWindow(
     def confirm_selected(self):
         if not self.project or not self.selection:
             return
+        if len(self._selected_review_ids()) > 1:
+            self._batch_confirm_review_rows()
+            return
         for i, grain in enumerate(self.project.grains):
             if grain.id == self.selection and not grain.confirmed:
                 self._record_revision(f"确认 {grain.id}")
@@ -1058,6 +1099,9 @@ class MainWindow(
 
     def delete_grain(self, grain_id):
         if not self.project or not any(g.id == grain_id for g in self.project.grains):
+            return
+        if grain_id == self.selection and len(self._selected_review_ids()) > 1:
+            self._batch_delete_review_rows()
             return
         self._record_revision(f"删除 {grain_id}")
         self.project.grains = [g for g in self.project.grains if g.id != grain_id]
@@ -1110,6 +1154,7 @@ class MainWindow(
 
     def _render_table(self):
         self._render_review_rows()
+        self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
         self._refresh_details()
 
     def _select(self, grain_id):
@@ -1121,9 +1166,26 @@ class MainWindow(
         self._select_review_row(grain_id)
         self._refresh_details()
 
+    def _toggle_grain(self, grain_id):
+        selected = set(self._selected_review_ids())
+        if self.selection:
+            selected.add(self.selection)
+        selected.symmetric_difference_update({grain_id})
+        if selected.difference(self._review_rows_by_id):
+            self._reset_filters()
+            self.update_timer.stop()
+            self.recalculate()
+        # The first pick remains the lead grain when merging multiple fragments.
+        if self.selection not in selected:
+            self.selection = next((g.id for g in self.project.grains if g.id in selected), None)
+        self._select_review_row(self.selection, selected)
+        self.canvas.set_selected(self.selection, selected)
+        self._refresh_details()
+        self.inspector.verticalScrollBar().setValue(0)
+
     def _table_selection(self):
         self.selection = self._review_focus_id()
-        self.canvas.set_selected(self.selection)
+        self.canvas.set_selected(self.selection, self._selected_review_ids())
         self._refresh_details()
         self._fit_table_selection()
         if self.selection:
@@ -1148,6 +1210,11 @@ class MainWindow(
 
     def _refresh_details(self):
         grain = self._review_grain()
+        selected = set(self._selected_review_ids()) if grain else set()
+        multiple = len(selected) > 1
+        self.confirm_btn.setText("确认所选" if multiple else "确认颗粒")
+        self.delete_btn.setText("删除所选" if multiple else "删除颗粒")
+        self.merge_btn.setText("合并所选…" if multiple else "合并颗粒…")
         self.compare_btn.setVisible(self._is_demo)
         self.compare_btn.setEnabled(grain is not None)
         measurement = next((m for m in self._measured.measurements if m.grain_id == self.selection), None) if self._measured else None
@@ -1155,11 +1222,22 @@ class MainWindow(
         for widget in (self.delete_btn, self.review_button, self.redraw_btn, self.split_btn, self.focus_btn, self.category_btn):
             widget.setEnabled(grain is not None)
         self.merge_btn.setEnabled(bool(grain and len(self.project.grains) > 1))
+        self.rule_btn.setEnabled(bool(grain and not multiple))
         self._sync_review_marks()
+        if multiple:
+            pending = sum(not g.confirmed for g in self.project.grains if g.id in selected)
+            self.confirm_btn.setEnabled(bool(pending))
+            self.redraw_btn.setEnabled(False)
+            self.split_btn.setEnabled(False)
+            self.grain_detail.setText(f"已选 {len(selected)} 颗 · 主颗粒 {grain.id} · 待复核 {pending} 颗\n"
+                                      "可批量设置类别、确认、删除或合并。Shift 点选可增减。")
+            return
         if not grain:
             self.grain_detail.setText("点击图中任意颗粒，查看面积、轴长和类别。\n可直接调整顶点或重新圈定。")
             return
         text = f"{grain.id}  ·  {grain.category}  ·  {'已确认' if grain.confirmed else '待复核'}"
+        if grain.polygon.islands:
+            text += f"  ·  {len(grain.polygon.parts)} 个片段"
         if measurement:
             m, unit = measurement, self._measured.summary.unit
             text += f"  ·  {STATUSES[m.status]}"
@@ -1213,7 +1291,7 @@ class MainWindow(
             return
         try:
             export_analysis(path, self.project, self.photo.image, self.analysis)
-            self.notice(f"已导出叠加图、逐粒测量表、区域汇总与轮廓数据 · {path.name}")
+            self.notice(f"已导出叠加图、透明 PNG、可编辑 SVG、测量表与轮廓数据 · {path.name}")
         except (OSError, ValueError, RuntimeError) as error:
             self.fail("导出失败", error)
 

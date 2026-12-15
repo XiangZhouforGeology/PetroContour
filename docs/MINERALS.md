@@ -8,6 +8,14 @@
 
 观测方式和右侧 **设置类别** 的下拉列表同样支持逐行查阅。查阅说明不会改动工程。自定义名称没有内置的矿物资料，点击图标会显示填写建议。
 
+## 从多选到分类
+
+点矿物框旁的 **多选**，勾选常用矿物，也可添加自定义元素或相名。多个名称以“、”分隔。例如选斜长石和普通辉石后，点 **按矿物取样分割**。先把“下一样点”设为斜长石，点击有代表性的点。再切换到普通辉石，继续取样。每行“归属矿物”可以单独调整。
+
+软件先按灰度容差和最近样点分配像素，再按归属合并同一矿物的样点，分别提取连通区域。两类像素互相接触时也分别生成颗粒。相同灰度无法仅凭明暗区分，需结合其他资料检查。**按明暗或颜色分割** 也可指定一类候选。**按明暗自动分割** 仍只生成亮暗候选。
+
+用 **设置类别** 修订归属。结果页点 **只选目标矿物** 会勾选名称与目标相同的类别，再点 **按当前选择重算**。需要各矿物单独的 CSD 时，每次只选择一种。更改目标列表不会重写已经复核的类别。
+
 ## 读图时怎样使用说明
 
 - **双晶还是两颗晶体？** 选斜长石查看说明，先找板条外缘，再沿明暗条带追踪。检查不同转角下的消光以及单偏光中的接触边界。[斜长石薄片图例](https://sites.und.edu/dexter.perkins/opticalmin/plagioclase.htm)
@@ -28,4 +36,4 @@
 | 常见副矿物 | 磷灰石、锆石、榍石、金红石、独居石 | [氟磷灰石](https://www.handbookofmineralogy.org/pdfs/fluorapatite.pdf) · [锆石](https://www.handbookofmineralogy.org/pdfs/zircon.pdf) · [榍石](https://sites.und.edu/dexter.perkins/opticalmin/sphene.htm) · [金红石](https://sites.und.edu/dexter.perkins/opticalmin/rutile.htm) · [独居石](https://handbookofmineralogy.org/pdfs/monazite-Ce.pdf) |
 | 常见矿石矿物 | 磁铁矿、钛铁矿、赤铁矿、黄铁矿、铬铁矿 | [磁铁矿](https://www.handbookofmineralogy.org/pdfs/magnetite.pdf) · [钛铁矿](https://www.handbookofmineralogy.org/pdfs/ilmenite.pdf) · [赤铁矿](https://www.handbookofmineralogy.org/pdfs/hematite.pdf) · [黄铁矿](https://www.handbookofmineralogy.org/pdfs/pyrite.pdf) · [铬铁矿](https://www.handbookofmineralogy.org/pdfs/chromite.pdf) |
 
-观测方式包含单偏光、正交偏光、反射光、背散射电子，以及“观测方式未注明”和“其他”。已知使用列表外的成像方法时选“其他”，没有拍摄记录时可先保留未注明。观测方式和目标只用于记录。自动分割依然依赖图像、范围和所设条件，矿物类别需要复核。
+观测方式包含单偏光、正交偏光、反射光、背散射电子，以及“观测方式未注明”和“其他”。已知使用列表外的成像方法时选“其他”，没有拍摄记录时可先保留未注明。观测方式用于记录采集条件。矿物归属需要结合样点和其他观察复核。

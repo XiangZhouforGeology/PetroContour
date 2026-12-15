@@ -18,9 +18,10 @@ from PySide6.QtGui import (
     QPolygonF,
     QTransform,
 )
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QMenu, QSizePolicy, QWidget
 
 from .theme import tone
+from .outline_export import INK
 
 Point = tuple[float, float]
 Ring = tuple[Point, ...]
@@ -87,6 +88,10 @@ class _Grain:
     path: QPainterPath
     confirmed: bool = True
 
+    @property
+    def rings(self):
+        return (self.exterior, *self.holes)
+
 
 class AnnotationCanvas(QWidget):
     """Display an oriented image and edit annotations in its pixel coordinates.
@@ -98,6 +103,11 @@ class AnnotationCanvas(QWidget):
     polygon_drawn = Signal(str, object)
     calibration_drawn = Signal(object)
     polygon_edited = Signal(object, object)
+    ring_edited = Signal(object, int, object)
+    selection_toggled = Signal(object)
+    copy_requested = Signal()
+    paste_requested = Signal()
+    edit_hint = Signal(str)
     selection_changed = Signal(object)
     deletion_requested = Signal(object)
     zoom_changed = Signal(float)
@@ -143,6 +153,7 @@ class AnnotationCanvas(QWidget):
         self._calibration: tuple[Point, Point] | None = None
         self._grains: dict[object, _Grain] = {}
         self._selected: object = None
+        self._highlighted = set()
         self._show_labels = True
         self._layer = "overlay"
         self._colors = {}
@@ -150,7 +161,7 @@ class AnnotationCanvas(QWidget):
         self._show_fills = True
         self._show_roi = True
         self._show_calibration = True
-        self._edit: tuple[object, int, list[Point]] | None = None
+        self._edit: tuple[object, int, list[Point], int] | None = None
         self._pan_start: QPointF | None = None
         self._pan_offset = QPointF()
         self._space_down = False
@@ -239,8 +250,9 @@ class AnnotationCanvas(QWidget):
         self._refresh_cursor()
         self.update()
 
-    def set_selected(self, identifier) -> None:
+    def set_selected(self, identifier, others=()) -> None:
         self._selected = identifier
+        self._highlighted = set(others) - {identifier}
         self._hover_vertex = None
         self._edit = None
         self.update()
@@ -423,7 +435,14 @@ class AnnotationCanvas(QWidget):
     def _paint_grain(self, painter: QPainter, grain: _Grain, selected: bool) -> None:
         path = grain.path
         if selected and self._edit is not None and self._edit[0] == grain.identifier:
-            path = _path(tuple(self._edit[2]), grain.holes)
+            rings = list(grain.rings)
+            rings[self._edit[3]] = tuple(self._edit[2])
+            path = _path(rings[0], rings[1:])
+        if self._layer == "contours":
+            painter.setPen(self._outline(QColor(INK), 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            return
         tint = self._colors.get(grain.identifier, _BLUE if grain.confirmed else QColor("#C7ACFA"))
         # At overview scale a screen-width dashed stroke can be several
         # times wider than a whole particle. Use the actual footprint until
@@ -550,8 +569,8 @@ class AnnotationCanvas(QWidget):
         painter.save()
         painter.setTransform(transform)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom < 3.0)
-        if self._layer == "mask":
-            painter.fillRect(self._image_rect, QColor("#0a1013"))
+        if self._layer in ("mask", "contours"):
+            painter.fillRect(self._image_rect, QColor("#0a1013" if self._layer == "mask" else "#ffffff"))
         else:
             self._paint_image(painter, visible)
         if self._layer == "original":
@@ -568,6 +587,12 @@ class AnnotationCanvas(QWidget):
             for grain in self._grains.values():
                 if grain is not selected and visible.intersects(grain.path.boundingRect()):
                     self._paint_grain(painter, grain, False)
+        for key in self._highlighted:
+            grain = self._grains.get(key)
+            if grain is not None and visible.intersects(grain.path.boundingRect()):
+                painter.setPen(self._outline(_AMBER, 2.6))
+                painter.setBrush(_rgba(_AMBER, 72))
+                painter.drawPath(grain.path)
         if selected is not None:
             self._paint_grain(painter, selected, True)
         painter.restore()
@@ -587,10 +612,20 @@ class AnnotationCanvas(QWidget):
     def _paint_handles(self, painter, selected, visible):
         # Keep a small grain legible in the overview. This affects only the
         # markers. Hit testing and the outline always use all original points.
-        points = self._edit[2] if self._edit is not None else selected.exterior
-        active = self._edit[1] if self._edit is not None else self._hover_vertex
-        bounds = selected.path.boundingRect()
-        if min(bounds.width(), bounds.height()) * self._zoom >= 40:
+        offset = 0
+        for n, ring in enumerate(selected.rings):
+            points = self._edit[2] if self._edit and self._edit[3] == n else ring
+            if self._edit:
+                active = self._edit[1] if self._edit[3] == n else None
+            else:
+                active = self._hover_vertex - offset if self._hover_vertex is not None else None
+            offset += len(points)
+            if active is not None and 0 <= active < len(points):
+                self._draw_point(painter, self._to_view(points[active]), _AMBER, 4.0)
+            if self._zoom < 3:
+                xs, ys = zip(*points)
+                if min(max(xs)-min(xs), max(ys)-min(ys)) * self._zoom < 40:
+                    continue
             step = max(1, len(points) // 250) if self._zoom < 3 else 1
             last = first = None
             for i in range(0, len(points), step):
@@ -603,8 +638,6 @@ class AnnotationCanvas(QWidget):
                     first = point
                 last = point
                 self._draw_point(painter, point, _WHITE, 3.8 if len(points) < 50 else 2.3)
-        if active is not None:
-            self._draw_point(painter, self._to_view(points[active]), _AMBER, 4.0)
 
     def _paint_labels(self, painter: QPainter, visible: QRectF) -> None:
         for grain in self._grains.values():
@@ -650,11 +683,84 @@ class AnnotationCanvas(QWidget):
         cursor = self._to_scene(view)
         limit = min(7.0 / self._zoom, 0.25 * min(grain.path.boundingRect().width(), grain.path.boundingRect().height()))
         best = None
-        for i, (x, y) in enumerate(grain.exterior):
-            distance = abs(x - cursor.x()) + abs(y - cursor.y())
-            if distance <= limit:
-                limit, best = distance, i
+        offset = 0
+        for ring in grain.rings:
+            for i, (x, y) in enumerate(ring):
+                distance = abs(x - cursor.x()) + abs(y - cursor.y())
+                if distance <= limit:
+                    limit, best = distance, offset + i
+            offset += len(ring)
         return best
+
+    @staticmethod
+    def _ring_index(grain, index):
+        for n, ring in enumerate(grain.rings):
+            if index < len(ring):
+                return n, index
+            index -= len(ring)
+        raise ValueError("该顶点已变化，请重新选择。")
+
+    def _edge_at(self, grain, view):
+        x, y = _xy(self._to_scene(view))
+        best, limit = None, (8 / self._zoom) ** 2
+        for n, ring in enumerate(grain.rings):
+            for i, (ax, ay) in enumerate(ring):
+                bx, by = ring[(i + 1) % len(ring)]
+                dx, dy = bx - ax, by - ay
+                if not (dx or dy):
+                    continue
+                fraction = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)
+                if not 0 < fraction < 1:
+                    continue
+                point = ax + fraction * dx, ay + fraction * dy
+                distance = (x - point[0])**2 + (y - point[1])**2
+                if distance < limit:
+                    best, limit = (n, i + 1, point), distance
+        return best
+
+    def _commit_ring(self, identifier, n, points):
+        if n == 0:
+            self.polygon_edited.emit(identifier, tuple(points))
+        else:
+            self.ring_edited.emit(identifier, n, tuple(points))
+
+    def _edit_node(self, view, *, menu=False, insert_only=False):
+        grain = self._grains.get(self._selected)
+        if grain is None or self._layer == "original":
+            self.edit_hint.emit("请先选中一颗粒，再右击顶点或边线。")
+            return
+        vertex = self._vertex_at(view)
+        if vertex is not None:
+            if insert_only:
+                return
+            n, index = self._ring_index(grain, vertex)
+            points = list(grain.rings[n])
+            if len(points) <= 3:
+                self.edit_hint.emit("闭合轮廓至少保留三个顶点。")
+                return
+            del points[index]
+            title = "删除此顶点"
+        else:
+            edge = self._edge_at(grain, view)
+            if not edge:
+                self.edit_hint.emit("请靠近选中颗粒的边线或顶点，必要时点“聚焦”放大。")
+                return
+            n, index, point = edge
+            points = list(grain.rings[n])
+            points.insert(index, point)
+            title = "在此添加顶点"
+
+        def commit():
+            if self._grains.get(self._selected) is grain:
+                self._commit_ring(grain.identifier, n, points)
+
+        if menu:
+            popup = QMenu(self)
+            popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            popup.addAction(title, commit)
+            popup.popup(self.mapToGlobal(view.toPoint()))
+        else:
+            commit()
 
     def _find_grain(self, scene: QPointF):
         if getattr(self, "clip_to_roi", False) and not self._roi.isEmpty() and not self._roi.contains(scene):
@@ -707,14 +813,26 @@ class AnnotationCanvas(QWidget):
             self._draft.pop()
             self.update()
             return
+        if button == Qt.MouseButton.RightButton and self._mode == "select":
+            self._edit_node(view, menu=True)
+            return
         if button != Qt.MouseButton.LeftButton:
             return
         scene = self._to_scene(view)
         if self._mode == "select":
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                hit = self._find_grain(scene)
+                if hit is not None:
+                    self.selection_toggled.emit(hit)
+                return
+            if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                self._edit_node(view)
+                return
             vertex = self._vertex_at(view)
             if vertex is not None:
                 grain = self._grains[self._selected]
-                self._edit = grain.identifier, vertex, list(grain.exterior)
+                n, index = self._ring_index(grain, vertex)
+                self._edit = grain.identifier, index, list(grain.rings[n]), n
             else:
                 self._selected = self._find_grain(scene)
                 self._hover_vertex = None
@@ -749,7 +867,7 @@ class AnnotationCanvas(QWidget):
         self._hover = _xy(scene) if self._image_rect.contains(scene) else None
         self.cursor_changed.emit(self._hover)
         if self._edit is not None:
-            _, vertex, points = self._edit
+            _, vertex, points, _ = self._edit
             points[vertex] = (
                 min(max(0.0, scene.x()), self._image_rect.width()),
                 min(max(0.0, scene.y()), self._image_rect.height()),
@@ -772,14 +890,18 @@ class AnnotationCanvas(QWidget):
             self._pan_start = None
             self._refresh_cursor(event.position())
         if self._edit is not None and event.button() == Qt.MouseButton.LeftButton:
-            identifier, _, points = self._edit
+            identifier, _, points, n = self._edit
             self._edit = None
             grain = self._grains.get(identifier)
-            if grain is not None and tuple(points) != grain.exterior:
-                self.polygon_edited.emit(identifier, tuple(points))
+            if grain is not None and tuple(points) != grain.rings[n]:
+                self._commit_ring(identifier, n, points)
             self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if (self._mode == "select" and self._layer != "original" and self._selected is not None
+                and event.button() == Qt.MouseButton.LeftButton and not event.modifiers()):
+            self._edit_node(event.position(), insert_only=True)
+            return
         if (self._layer != "original" and event.button() == Qt.MouseButton.LeftButton and self._mode in self._POLYGON_MODES
                 and len(self._draft) >= 2):
             if self._image is not None and self._image_rect.contains(self._to_scene(event.position())):
@@ -802,6 +924,10 @@ class AnnotationCanvas(QWidget):
         elif key == Qt.Key.Key_Escape:
             self.cancel_drawing()
             self.drawing_cancelled.emit()
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_C:
+            self.copy_requested.emit()
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_V:
+            self.paste_requested.emit()
         elif self._layer == "original" and self._image is not None:
             super().keyPressEvent(event)
             return

@@ -91,7 +91,7 @@ def _filter_regions(pixels, config, automatic):
     return regions, minimum, eligible - kept
 
 
-def segment_photo(image, roi, config=None):
+def segment_photo(image, roi, config=None, *, target=""):
     allowed = review_roi_mask(*image.size, roi)
     automatic = config is None
     if automatic:
@@ -99,20 +99,31 @@ def segment_photo(image, roi, config=None):
     raw_spans = _threshold_roi(image, 0, 0, allowed, config, streaming=True)
     regions, minimum, removed = _filter_regions(allowed, config, automatic)
     category = {"bright": "亮颗粒", "dark": "暗颗粒", "warm": "暖色颗粒"}[config.method]
-    outlines = [(category, _trace_spans(runs, 1.0, 1.0)) for runs in regions]
+    outlines = [(target or category, _trace_spans(runs, 1.0, 1.0)) for runs in regions]
     settings = {"source": "otsu" if automatic else "threshold", **asdict(config),
                 "raw_spans": raw_spans, "min_area_px": minimum}
     if removed:
         settings.update(initial_min_area_px=config.min_area_px, excluded_by_capacity=removed)
+    if target:
+        settings["candidate_target"] = target
     return outlines, settings
 
 
-def segment_samples(result, points, minimum, selected=None):
+def segment_samples(result, points, minimum, selected=None, targets=None):
     indexes = range(len(result.samples)) if selected is None else [selected]
-    layers = ((f"灰度 {result.samples[i]:.12g}", result.class_map == i + 1) for i in indexes)
+    names = list(targets) if targets is not None else [""] * len(result.samples)
+    if len(names) != len(result.samples) or any(not isinstance(n, str) or len(n) > 80 for n in names):
+        raise ValueError("请为每个灰度样点选择一个有效类别，名称最多 80 字。")
+    groups = {}
+    for i in indexes:
+        name = names[i].strip() or f"灰度 {result.samples[i]:.12g}"
+        groups.setdefault(name, []).append(i+1)
+    layers = ((name, result.class_map == ids[0] if len(ids) == 1 else np.isin(result.class_map, ids))
+              for name, ids in groups.items())
     # The recognition preview filters the union. Apply the particle cutoff to each class separately.
     contours = trace_categories(layers, minimum)
     return contours, {"source": "samples", "levels": list(result.samples), "points": list(map(list, points)),
+                      "sample_targets": names,
                       "tolerance": result.tolerance, "min_area_px": minimum, "selected": selected}
 
 

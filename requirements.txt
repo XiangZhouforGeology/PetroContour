@@ -2,4 +2,5 @@ PySide6-Essentials==6.8.3
 Pillow==11.3.0
 numpy==2.2.6
 matplotlib==3.10.7
+fonttools==4.69.1
 openpyxl==3.1.5

@@ -208,7 +208,7 @@ class ReviewQueueMixin:
         self._sync_review_progress()
         self._sync_pending_controls(self.selection)
 
-    def _select_review_row(self, grain_id):
+    def _select_review_row(self, grain_id, others=()):
         table = self.grain_table
         with QSignalBlocker(table):
             table.clearSelection()
@@ -216,6 +216,11 @@ class ReviewQueueMixin:
             if row is not None:
                 table.selectRow(row)
                 table.scrollToItem(table.item(row, 0))
+            flags = QItemSelectionModel.SelectionFlag
+            for key in others:
+                other = self._review_rows_by_id.get(key)
+                if other is not None:
+                    table.selectionModel().select(table.model().index(other, 0), flags.Select | flags.Rows)
         self._sync_pending_controls(grain_id)
 
     def _review_focus_id(self):
@@ -276,6 +281,7 @@ class ReviewQueueMixin:
         if not any(grain.id == current and not grain.confirmed for grain in self.project.grains):
             return
         following = self._pending_neighbour(current, 1) or self._pending_neighbour(None, 1)
+        self._select_review_row(self.selection)
         self.confirm_selected()
         self.update_timer.stop()
         self.recalculate()

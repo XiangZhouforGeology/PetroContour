@@ -50,6 +50,191 @@ def wait_for(predicate):
     assert predicate()
 
 
+def test_shift_pick_group_without_bridge_undo_and_split_back(window, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QSpinBox
+    from petrocontour.review_geometry import pixel_area
+    from petrocontour.analysis_session import compute_results
+
+    w = window
+    w.auto_btn.click()
+    original = list(w.project.grains)
+    canvas = w.canvas
+    w.layer.setCurrentIndex(2)
+    click(canvas, (45, 40))
+    pos = canvas._to_view((99, 58)).toPoint()
+    before = canvas.view_position()
+    for count in [2, 1, 2]:
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos)
+        assert len(w._selected_review_ids()) == count and w.selection == original[0].id
+    assert canvas.view_position() == before
+    assert w.merge_btn.text() == "合并所选…" and canvas._highlighted == {original[1].id}
+    assert "已选 2 颗" in w.grain_detail.text()
+
+    def merge(d):
+        assert d.findChild(QSpinBox).value() == 0
+        return QDialog.DialogCode.Accepted
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(QDialog, "exec", merge)
+        w._choose_review_merge()
+    w.recalculate()
+    single, = w.project.grains
+    assert len(single.polygon.parts) == 2 and not single.confirmed
+    assert pixel_area(single.polygon, 160, 100) == sum(pixel_area(g.polygon, 160, 100) for g in original)
+    assert compute_results(w.project, (160, 100)).metadata["included_count"] == 1
+    click(canvas, (69, 39))
+    assert w.selection is None
+    click(canvas, (94, 55))
+    assert w.selection == single.id
+    w._unmerge_parts()
+    assert len(w.project.grains) == 2
+    w.undo()
+    assert w.project.grains == [single]
+    w.undo()
+    assert w.project.grains == original
+
+
+def test_canvas_alt_insert_delete_and_right_click_menu(window):
+    from petrocontour.core import Polygon
+    from PySide6.QtWidgets import QMenu
+
+    w = window
+    g = w.project.add_grain(Polygon(((15, 16), (120, 16), (120, 80), (15, 80))))
+    w._refresh_annotations()
+    w.recalculate()
+    w._select(g.id)
+    canvas = w.canvas
+    canvas.fit_image()
+    position = canvas._to_view((65, 16)).toPoint()
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, position)
+    new = w.project.grains[0]
+    assert len(new.polygon.points) == 5 and new.polygon.points[1][1] == 16 and not new.confirmed
+    QTest.mouseClick(canvas, Qt.MouseButton.RightButton, pos=position)
+    popup = canvas.findChild(QMenu)
+    assert popup and popup.actions()[0].text() == "删除此顶点"
+    popup.actions()[0].trigger()
+    popup.close()
+    assert w.project.grains[0].polygon == g.polygon and len(w.project.grains) == 1
+    w.undo()
+    assert w.project.grains[0] == new
+    w.undo()
+    assert w.project.grains[0] == g
+
+
+def test_multi_targets_drive_named_samples_and_results(window, monkeypatch):
+    from PySide6.QtWidgets import QCheckBox, QDialog
+
+    w = window
+
+    def check(dialog):
+        boxes = {b.text(): b for b in dialog.findChildren(QCheckBox)}
+        boxes["斜长石"].click()
+        boxes["橄榄石"].click()
+        return QDialog.DialogCode.Accepted
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(QDialog, "exec", check)
+        w.multi_btn.click()
+    assert w.project.targets == ("斜长石", "橄榄石")
+    assert w.save_current() and load_project(w.project_path).targets == w.project.targets
+    dialog = GraySamplingDialog(w.photo, parent=w, apply=w._apply_samples, targets=w.project.targets)
+    dialog._sample(32, 32)
+    dialog._sample(99, 61)
+    wait_for(dialog.apply_grains.isEnabled)
+    dialog.table.cellWidget(1, 4).setCurrentIndex(1)
+    assert [s.mineral for s in dialog.samples] == ["斜长石", "橄榄石"]
+    dialog.apply_grains.click()
+    assert [g.category for g in w.project.grains] == ["斜长石", "橄榄石"]
+    assert all(not g.confirmed for g in w.project.grains)
+    restored = GraySamplingDialog(w.photo, parent=w, targets=w.project.targets)
+    restored.restore_samples(w.project.segmentation)
+    assert restored.samples == dialog.samples
+    restored.reject()
+    w._set_categories({w.project.grains[-1].id}, "其他")
+    panel = ResultDialog(w, w._results_for(w.project.options, w))
+    panel.show()
+    panel.target_scope.click()
+    assert panel._options().categories == ("斜长石",)
+    panel.run.click()
+    assert panel.result.metadata["categories"] == {"斜长石": 1}
+    panel.preview_mode.setCurrentIndex(2)
+    panel.preview_ids.click()
+    assert panel.preview._layer == "contours" and panel.preview._show_labels
+    panel.save.click()
+    assert (default_directory(w.photo.path) / "contours-numbered.svg").is_file()
+    panel.reject()
+
+
+def test_rule_dialog_preview_cancel_apply_and_undo(window, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+    from petrocontour.core import Polygon
+    from petrocontour.outline_preview import RuleDialog
+    from petrocontour.review_geometry import pixel_area
+
+    w = window
+    grain = w.project.add_grain(Polygon(((20, 8), (104, 8), (104, 92), (20, 92))), category="斜长石")
+    w._refresh_annotations()
+    w.recalculate()
+    w._select(grain.id)
+    for accepted in (False, True):
+        def preview(dialog):
+            assert dialog.ratio.value() == 3 and len(dialog.items) == 3
+            assert w.project.grains == [grain]
+            dialog.angle.setValue(90)
+            assert not dialog.apply.isEnabled()
+            dialog.refresh()
+            assert dialog.apply.isEnabled() and len(dialog.items) == 3
+            return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(RuleDialog, "exec", preview)
+        w._choose_rule_split()
+        if not accepted:
+            assert w.project.grains == [grain]
+    assert len(w.project.grains) == 3
+    for g in w.project.grains:
+        assert "规则细分" in g.review_note and g.category == "斜长石" and not g.confirmed
+        assert pixel_area(g.polygon, 160, 100) == 84*28
+    w.undo()
+    assert w.project.grains == [grain]
+
+
+def test_copy_and_paste_svg_append_preview_is_reversible(window, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+    from petrocontour.vector_review import VectorDialog
+
+    class Clipboard:
+        def setMimeData(self, value):
+            self.data = value
+
+        def mimeData(self):
+            return self.data
+
+    w = window
+    w._automatic()
+    before = list(w.project.grains)
+    w._select(before[0].id)
+    clipboard = Clipboard()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    QTest.keyClick(w.canvas, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert b"<path" in bytes(clipboard.data.data("image/svg+xml"))
+
+    def place(d):
+        assert len(d.items) == 1 and d.items[0][1] == before[0].polygon
+        d.dy.setValue(42)
+        d.refresh()
+        assert d.items and w.project.grains == before
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(VectorDialog, "exec", place)
+    QTest.keyClick(w.canvas, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    new = w.project.grains[-1]
+    assert len(w.project.grains) == 3 and not new.confirmed
+    assert new.polygon.points[0][1] == before[0].polygon.points[0][1] + 42
+    assert w.save_current() and load_project(w.project_path).grains == w.project.grains
+    w.undo()
+    assert w.project.grains == before
+
+
 def test_one_click_then_click_pending_edit_recompute_and_undo(window):
     w = window
     w.auto_btn.click()

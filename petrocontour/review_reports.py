@@ -42,7 +42,7 @@ def write_review_queue(path, grains, measurements, unit):
 
 
 def _thumbnail(image, polygon, size):
-    xx, yy = zip(*polygon.points)
+    xx, yy = zip(*polygon.exterior_points)
     margin = max(4, ceil(max(max(xx) - min(xx), max(yy) - min(yy)) * 0.12))
     left = max(0, floor(min(xx)) - margin)
     top = max(0, floor(min(yy)) - margin)
@@ -56,9 +56,10 @@ def _thumbnail(image, polygon, size):
     crop = image.resize(dimensions, Image.Resampling.LANCZOS, (left, top, right, bottom)).convert("RGB")
     draw = ImageDraw.Draw(crop)
     sx, sy = crop.width / width, crop.height / height
-    for ring, color in [(polygon.points, "#ffd267"), *((hole, "#68eadb") for hole in polygon.holes)]:
-        vertices = [((x - left) * sx, (y - top) * sy) for x, y in ring]
-        draw.line([*vertices, vertices[0]], fill=color, width=2)
+    for part in polygon.parts:
+        for ring, color in [(part.points, "#ffd267"), *((hole, "#68eadb") for hole in part.holes)]:
+            vertices = [((x - left) * sx, (y - top) * sy) for x, y in ring]
+            draw.line([*vertices, vertices[0]], fill=color, width=2)
     return crop
 
 

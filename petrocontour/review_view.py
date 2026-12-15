@@ -21,7 +21,7 @@ def write_particle_context_png(path, photo, grain, padding: int = 24, *, source_
         raise ValueError("请选择和原图不同的文件名。")
     if source_sha256 and photo_sha256(photo.path) != source_sha256:
         raise ValueError("原图内容已变化，请重新打开图像。")
-    x, y = zip(*grain.polygon.points)
+    x, y = zip(*grain.polygon.exterior_points)
     left, top = max(0, math.floor(min(x))), max(0, math.floor(min(y)))
     right, bottom = min(photo.width, math.ceil(max(x))), min(photo.height, math.ceil(max(y)))
     if left >= right or top >= bottom:
@@ -44,6 +44,7 @@ def write_particle_context_png(path, photo, grain, padding: int = 24, *, source_
         "grain_id": grain.id,
         "exterior_px": grain.polygon.points,
         "holes_px": grain.polygon.holes,
+        "islands_px": [{"exterior_px": p.points, "holes_px": p.holes} for p in grain.polygon.islands],
     }, ensure_ascii=False))
     icc = crop.info.get("icc_profile")
     with NamedTemporaryFile(dir=target.parent, prefix=".petrocontour-", suffix=".png", delete=False) as stream:
@@ -96,13 +97,17 @@ class ReviewViewMixin:
         return grain
 
     def review_focus_selected(self):
+        ids = getattr(self, "_selected_review_ids", lambda: ())()
+        if len(ids) > 1:
+            self.canvas.fit_grains(ids)
+            return
         grain = self._review_selected_grain()
-        if grain and self.canvas.focus_polygon(grain.polygon.points):
+        if grain and self.canvas.focus_polygon(grain.polygon.exterior_points):
             self.notice(f"已聚焦颗粒 {grain.id}。")
 
     def review_selected_original_scale(self):
         grain = self._review_selected_grain()
-        if grain and self.canvas.focus_polygon(grain.polygon.points, original_scale=True):
+        if grain and self.canvas.focus_polygon(grain.polygon.exterior_points, original_scale=True):
             self.notice(f"颗粒 {grain.id} 已按原始像素居中。")
 
     def _review_image_key(self):
@@ -154,7 +159,7 @@ class ReviewViewMixin:
         position = self.canvas.view_position()
         if grain is None or position is None:
             return
-        points = grain.polygon.points
+        points = grain.polygon.exterior_points
         nearest = min(range(len(points)), key=lambda index: math.dist(points[index], position.center))
         dialog, form = form_dialog(self, "定位轮廓顶点", accept="定位")
         field = QSpinBox(minimum=1, maximum=len(points), value=nearest+1)
