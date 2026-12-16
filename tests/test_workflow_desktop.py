@@ -40,6 +40,69 @@ def click(canvas, point):
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=canvas._to_view(point).toPoint())
 
 
+def test_sampling_shares_only_base_frame_and_keeps_indexed_alpha(window, monkeypatch):
+    import numpy as np
+    from petrocontour import gray_dialog
+
+    def forbid_decode(*args):
+        pytest.fail("Already decoded 8-bit frame was opened a second time")
+
+    w = window
+    monkeypatch.setattr(gray_dialog, "open_gray", forbid_decode)
+    dialog = GraySamplingDialog(w.photo, parent=w)
+    preview = dialog.canvas
+    assert preview._image is w.canvas._image and preview._tiles is w.canvas._tiles
+    labels = np.array([[0, 1, 2], [2, 1, 0]], dtype=np.uint16)
+    preview.set_overlay(labels, 2)
+    overlay = preview._overlay_preview
+    assert overlay.depth() == 8 and overlay.pixelColor(0, 0).alpha() == 0
+    assert overlay.pixelColor(1, 0).alpha() == 116
+    assert overlay.pixelColor(2, 0).rgb() == gray_dialog._color(1).rgb()
+    preview.set_overlay(labels, 2, visible_class=1)
+    assert preview._overlay_preview.pixelColor(1, 0).alpha() == 0
+    assert preview._overlay_preview.pixelColor(2, 0).alpha() == 116
+    dialog.close()
+    dialog.deleteLater()
+
+
+def test_review_table_formats_visible_cells_on_demand(window):
+    from petrocontour.core import Measurement
+
+    model = window.grain_table.model()
+    requested = []
+    model.display = lambda value: requested.append(value) or str(value)
+    rows = [Measurement(f"G{i}", "complete", area=i * 2) for i in range(10000)]
+    model.reset_rows(["编号", "状态", "面积", "等效径"], rows)
+    assert model.rowCount() == 10000 and not requested
+    assert model.index(9999, 0).data() == "G9999" and not requested
+    assert model.index(9999, 2).data() == "19998" and requested == [19998]
+
+
+def test_dense_zoom_repaints_full_paths_and_releases_shared_tiles(window):
+    from petrocontour.canvas import AnnotationCanvas
+
+    canvas = window.canvas
+    polygon = ((10, 10), (40, 10), (40, 40), (10, 40))
+    canvas.set_annotations(None, [(str(i), polygon, (), False) for i in range(501)])
+    canvas.set_selected("20")
+    paths = [g.path for g in canvas._grains.values()]
+    canvas.zoom_in()
+    assert canvas._motion.isActive()
+    assert not canvas.grab().isNull()
+    wait_for(lambda: not canvas._motion.isActive())
+    assert canvas._selected == "20"
+    assert all(p is g.path for p, g in zip(paths, canvas._grains.values()))
+    canvas.set_image(Image.new("RGB", (2100, 900), "red"))
+    preview = AnnotationCanvas()
+    preview.share_image(canvas)
+    assert preview._tile(0, 0) is canvas._tile(0, 0)
+    canvas.set_image(Image.new("RGB", (2100, 900), "blue"))
+    assert canvas._tiles is not preview._tiles
+    assert canvas._tile(0, 0).pixelColor(1, 1).blue() == 255
+    assert preview._tile(0, 0).pixelColor(1, 1).red() == 255
+    preview.deleteLater()
+
+
 def wait_for(predicate):
     loop = QEventLoop()
     timer = QTimer(loop)
@@ -407,12 +470,12 @@ def test_table_click_sorted_keyboard_multiple_and_reselect_refit_the_view(window
     QApplication.processEvents()
 
     def choose(row, modifier=Qt.KeyboardModifier.NoModifier):
-        target = table.visualItemRect(table.item(row, 0))
+        target = table.visualRect(table.model().index(row, 0))
         QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, modifier, target.center())
         QApplication.processEvents()
 
     choose(0)
-    assert w.selection == table.item(0, 0).text() == w.project.grains[1].id
+    assert w.selection == table.model().index(0, 0).data() == w.project.grains[1].id
     assert w.layer.currentData() == "overlay"
     first = canvas.view_position()
     assert first.center == pytest.approx((100, 55)) and 1 < first.zoom <= 24

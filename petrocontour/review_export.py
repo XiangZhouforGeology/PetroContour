@@ -2,9 +2,6 @@
 
 from PySide6.QtWidgets import QFileDialog
 
-from .review_masks import grain_label_mask, review_roi_mask, write_review_label_bundle, write_review_roi_mask
-from .review_reports import write_contact_sheet, write_review_queue
-
 
 class ReviewExportMixin:
     def _add_review_exports(self, menu):
@@ -28,6 +25,8 @@ class ReviewExportMixin:
         return [(by_id[row.grain_id], row) for row in self._review_measurements()]
 
     def _export_review_queue(self):
+        from .review_reports import write_review_queue
+
         if not self.project:
             return
         rows = self._review_export_rows()
@@ -46,6 +45,8 @@ class ReviewExportMixin:
         self.notice(f"已导出 {len(rows)} 颗粒的复核清单。")
 
     def _export_review_contact_sheet(self):
+        from .review_reports import write_contact_sheet
+
         if not self.project:
             return
         grains = [grain for grain, _ in self._review_export_rows() if not grain.confirmed or grain.review_flagged]
@@ -63,6 +64,8 @@ class ReviewExportMixin:
         self.notice(f"已导出 {len(grains)} 颗粒的复核图册，共 {pages} 页。")
 
     def _export_review_labels(self):
+        from .review_masks import grain_label_mask, review_roi_mask, write_review_label_bundle
+
         if not self.project:
             return
         output = self._review_export_target("导出已确认颗粒标签包", "已确认颗粒标签", ".zip")
@@ -79,6 +82,8 @@ class ReviewExportMixin:
         self.notice(f"已导出 {len(index)} 个颗粒标签、有效区与标定记录。")
 
     def _export_review_roi(self):
+        from .review_masks import review_roi_mask, write_review_roi_mask
+
         if not self.project:
             return
         output = self._review_export_target("导出有效区掩膜", "有效区掩膜", ".png")

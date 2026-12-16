@@ -3,9 +3,7 @@
 from dataclasses import dataclass
 import math
 import re
-from xml.etree import ElementTree as ET
 
-from fontTools.svgLib.path import parse_path
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QPainterPath, QTransform
 
@@ -143,6 +141,8 @@ def _shape(node, kind, matrix):
         d = node.get("d", "")
         if re.sub(f"{_NUMBER}|{_COMMANDS}", "", d).strip(", \r\n\t"):
             raise ValueError("SVG 路径含有不支持的指令。")
+        from fontTools.svgLib.path import parse_path
+
         parse_path(d, pen)
     elif kind in ("polygon", "polyline"):
         points = _numbers(node.get("points", ""))
@@ -170,6 +170,8 @@ def _shape(node, kind, matrix):
 
 def read_vectors(data):
     """Import SVG data, SVG path snippets or a two-column pixel-coordinate list."""
+    from xml.etree import ElementTree as ET
+
     if len(data) > MAX_BYTES:
         raise ValueError("矢量文件超过 24 MB，请分批导入。")
     text = data.decode("utf-8-sig").strip() if isinstance(data, bytes) else data.strip()

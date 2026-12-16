@@ -90,8 +90,14 @@ def shape_stability(ratios):
         return []
     draws = np.random.default_rng(2741).multinomial(len(ratios), counts / len(ratios), size=256)
     samples = draws.cumsum(axis=1) / len(ratios)
-    distance = np.max(np.abs(curves[None, :, :] - samples[:, None, :]), axis=2)
-    wins = np.bincount(np.argmin(distance, axis=1), minlength=len(axes))
+    # Keep the same bootstrap draws and tie order without allocating two
+    # full (draws, shapes, thresholds) arrays at once.
+    wins = np.zeros(len(axes), dtype=np.int64)
+    for start in range(0, len(samples), 16):
+        diff = curves[None, :, :] - samples[start:start+16, None, :]
+        np.abs(diff, out=diff)
+        distance = diff.max(axis=2)
+        wins += np.bincount(np.argmin(distance, axis=1), minlength=len(axes))
     summary = []
     for i in np.argsort(-wins, kind="stable"):
         if wins[i]:

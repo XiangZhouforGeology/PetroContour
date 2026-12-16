@@ -98,8 +98,13 @@ def segment_photo(image, roi, config=None, *, target=""):
         config = automatic_config(image, allowed)
     raw_spans = _threshold_roi(image, 0, 0, allowed, config, streaming=True)
     regions, minimum, removed = _filter_regions(allowed, config, automatic)
+    del allowed
     category = {"bright": "亮颗粒", "dark": "暗颗粒", "warm": "暖色颗粒"}[config.method]
-    outlines = [(target or category, _trace_spans(runs, 1.0, 1.0)) for runs in regions]
+    # Release each component's scanlines as its editable contour is built.
+    regions.reverse()
+    outlines = []
+    while regions:
+        outlines.append((target or category, _trace_spans(regions.pop(), 1.0, 1.0)))
     settings = {"source": "otsu" if automatic else "threshold", **asdict(config),
                 "raw_spans": raw_spans, "min_area_px": minimum}
     if removed:

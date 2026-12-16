@@ -1,13 +1,11 @@
 """Versioned, atomically saved records for a single oriented source photo."""
 
 from dataclasses import asdict, dataclass, field
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements, write_summary
 from .outline_export import write_contours
@@ -85,6 +83,8 @@ class Project:
 
 
 def photo_sha256(path: Path) -> str:
+    import hashlib
+
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
@@ -247,6 +247,8 @@ def load_project(path: Path) -> Project:
 
 
 def export_analysis(path, project, image, analysis):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
     path = Path(path).resolve()
     with TemporaryDirectory(prefix=".petrocontour-export-", dir=path.parent) as directory:
         folder = Path(directory)

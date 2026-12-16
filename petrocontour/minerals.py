@@ -136,4 +136,3 @@ def choose_targets(owner):
         owner.target.setCurrentIndex(-1)
         owner.target.setEditText("、".join(names()))
         owner.target.lineEdit().setCursorPosition(0)
-    dialog.deleteLater()

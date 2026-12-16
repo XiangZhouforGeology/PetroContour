@@ -18,14 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 from .canvas import AnnotationCanvas, _path
-from .gray_sampling import open_gray, read_gray, recognize_grays
+from .gray_sampling import gray_pixels, open_gray, read_gray, recognize_grays
 from .guides import dialog_bar
 from .window_frame import SurfaceDialog
 from .project_output import PALETTE
 
 _MAX_SAMPLES = 64
 _OVERLAY_TILE = 512
-_OVERLAY_TILE_LIMIT = 36
+_OVERLAY_TILE_LIMIT = 24
 _OVERLAY_PREVIEW_EDGE = 1536
 _BASE_COLORS = PALETTE[:6]
 
@@ -85,7 +85,7 @@ class _GrayCanvas(AnnotationCanvas):
     sampled = Signal(int, int)
     outside = Signal()
 
-    def __init__(self, image, roi):
+    def __init__(self, image, roi, source=None):
         super().__init__()
         self._class_map = None
         self._visible_class = None
@@ -94,7 +94,10 @@ class _GrayCanvas(AnnotationCanvas):
         self._markers = ()
         self.setAcceptDrops(False)
         self.setAccessibleName("从原图像素取样并查看灰度匹配结果")
-        self.set_image(image)
+        if source is None:
+            self.set_image(image)
+        else:
+            self.share_image(source)
         if roi is not None:
             self._roi = _path(roi.points, roi.holes)
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -134,11 +137,11 @@ class _GrayCanvas(AnnotationCanvas):
         self._visible_class = visible_class
         self._overlay_preview = None
         self._overlay_tiles.clear()
-        self._palette = np.zeros((class_count + 1, 4), dtype=np.uint8)
+        self._palette = [0] * (class_count + 1)
         for index in range(class_count):
             if visible_class is None or index == visible_class:
                 color = _color(palette[index] if palette else index)
-                self._palette[index + 1] = color.red(), color.green(), color.blue(), 116
+                self._palette[index + 1] = QColor(color.red(), color.green(), color.blue(), 116).rgba()
         if class_map is not None:
             height, width = class_map.shape
             longest = max(width, height)
@@ -152,9 +155,13 @@ class _GrayCanvas(AnnotationCanvas):
         self.update()
 
     def _colorize(self, labels):
-        pixels = self._palette[labels]
+        # The sampling dialog has at most 64 classes. Keep the index image,
+        # with alpha in its color table, instead of three RGBA intermediates.
+        pixels = np.ascontiguousarray(labels, dtype=np.uint8)
         height, width = labels.shape
-        return QImage(pixels.tobytes(), width, height, 4 * width, QImage.Format.Format_RGBA8888).copy()
+        image = QImage(pixels.data, width, height, width, QImage.Format.Format_Indexed8).copy()
+        image.setColorTable(self._palette)
+        return image
 
     def _overlay_tile(self, x, y):
         key = x, y
@@ -225,7 +232,10 @@ class GraySamplingDialog(SurfaceDialog):
         self.roi = roi
         self._apply = apply
         self.targets = tuple(targets)
-        self.pixels = open_gray(photo.path)
+        # A displayed RGB frame has exactly Pillow's L intensities. Scalar
+        # high-bit-depth TIFFs still need their original, unscaled values.
+        self.pixels = (gray_pixels(photo.image) if photo.source_mode in {"RGB", "L"}
+                       else open_gray(photo.path))
         if self.pixels.shape != (photo.height, photo.width):
             raise ValueError("原图灰度尺寸与工作台的定向图像不一致，请重新加载。")
         if self.pixels.dtype.kind in "iu":
@@ -267,7 +277,10 @@ class GraySamplingDialog(SurfaceDialog):
         view.setSpacing(5)
         tools = QHBoxLayout()
         view.addLayout(tools)
-        self.canvas = _GrayCanvas(_display_image(self.photo, self.pixels), self.roi)
+        owner = self.parent()
+        source = getattr(owner, "canvas", None) if getattr(owner, "photo", None) is self.photo else None
+        image = None if source is not None else _display_image(self.photo, self.pixels)
+        self.canvas = _GrayCanvas(image, self.roi, source)
         self.canvas.sampled.connect(self._sample)
         self.canvas.outside.connect(lambda: self.status.setText("此像素在项目有效区之外。"))
         self.canvas.cursor_changed.connect(self._cursor)

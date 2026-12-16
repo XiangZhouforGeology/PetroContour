@@ -9,11 +9,9 @@ from numbers import Integral
 import numpy as np
 from PIL import Image, ImageFilter
 
-from .core import Analysis, Calibration, Grain, Polygon, _component_spans, _mask, _trace_spans, analyze
-
-
-class SegmentationLimitError(ValueError):
-    """An explicit resource limit was exceeded before completing segmentation."""
+from .core import (
+    Analysis, Calibration, Grain, Polygon, SegmentationLimitError, _component_spans, _mask, _trace_spans, analyze,
+)
 
 
 def _integer(value, minimum: int, maximum: int | None = None) -> bool:

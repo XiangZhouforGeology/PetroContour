@@ -6,13 +6,18 @@ import csv
 import math
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Iterable, Optional, Sequence
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+if TYPE_CHECKING:
+    import numpy as np
+    from PIL import Image
 
 
 Point = tuple[float, float]
+
+
+class SegmentationLimitError(ValueError):
+    """An explicit resource limit was exceeded before completing segmentation."""
 
 
 @dataclass(frozen=True)
@@ -21,6 +26,7 @@ class Photo:
     path: Path
     source_size: tuple[int, int]
     orientation: int
+    source_mode: str = ""
 
     @property
     def width(self) -> int:
@@ -47,14 +53,20 @@ class Photo:
 
 
 def open_image(path: Path | str) -> Photo:
+    from PIL import Image, ImageOps
+
     source = Path(path)
     with Image.open(source) as image:
         orientation = image.getexif().get(274, 1)
         if orientation not in range(1, 9):
             orientation = 1
-        oriented = ImageOps.exif_transpose(image).convert("RGB")
+        # Both exif_transpose and convert copy even an unchanged RGB image.
+        # Fully decode frame zero before closing the file, then share its pixels.
+        oriented = image if orientation == 1 else ImageOps.exif_transpose(image)
+        if oriented.mode != "RGB":
+            oriented = oriented.convert("RGB")
         oriented.load()
-        return Photo(oriented, source, image.size, orientation)
+        return Photo(oriented, source, image.size, orientation, image.mode)
 
 
 def _ring(points: Sequence[Point]) -> tuple[Point, ...]:
@@ -181,6 +193,8 @@ class Analysis:
 
 def _fill(points: Sequence[Point], x: int, y: int, w: int, h: int) -> np.ndarray:
     """Fill by the even-odd rule, sampling each pixel at its center."""
+    import numpy as np
+
     crossings = np.zeros((h, w + 1), dtype=np.uint8)
     if len(points) >= 16:
         # Batch all vertical runs of pixel-traced polygons. Clipped and
@@ -219,6 +233,8 @@ def _fill(points: Sequence[Point], x: int, y: int, w: int, h: int) -> np.ndarray
 
 
 def _mask(polygon: Polygon, w: int, h: int) -> tuple[int, int, np.ndarray]:
+    import numpy as np
+
     px, py = zip(*polygon.exterior_points)
     x, y = max(0, math.floor(min(px))), max(0, math.floor(min(py)))
     right, bottom = min(w, math.ceil(max(px))), min(h, math.ceil(max(py)))
@@ -254,19 +270,26 @@ def _bounds_overlap(polygon: Polygon, width: int, height: int) -> bool:
     return max(x) > 0 and min(x) < width and max(y) > 0 and min(y) < height
 
 
-def _touches_roi_boundary(mask: np.ndarray, x: int, y: int, roi: np.ndarray) -> bool:
+def _touches_image_boundary(mask, x, y, image_w, image_h):
     height, width = mask.shape
-    image_h, image_w = roi.shape
     if (x == 0 and mask[:, 0].any()) or (x + width == image_w and mask[:, -1].any()):
         return True
     if (y == 0 and mask[0].any()) or (y + height == image_h and mask[-1].any()):
+        return True
+    return False
+
+
+def _touches_roi_boundary(mask: np.ndarray, x: int, y: int, roi: np.ndarray) -> bool:
+    height, width = mask.shape
+    image_h, image_w = roi.shape
+    if _touches_image_boundary(mask, x, y, image_w, image_h):
         return True
     for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         left, top = max(0, -x - dx), max(0, -y - dy)
         right = min(width, image_w - x - dx)
         bottom = min(height, image_h - y - dy)
         neighbors = roi[y + top + dy:y + bottom + dy, x + left + dx:x + right + dx]
-        if np.any(mask[top:bottom, left:right] & ~neighbors):
+        if (mask[top:bottom, left:right] & ~neighbors).any():
             return True
     return False
 
@@ -281,6 +304,8 @@ def _measure(
     scale_y: float,
     edge: bool,
 ) -> Measurement:
+    import numpy as np
+
     columns, rows = mask.sum(axis=0), mask.sum(axis=1)
     centers_x = np.arange(mask.shape[1], dtype=float) + x + 0.5
     centers_y = np.arange(mask.shape[0], dtype=float) + y + 0.5
@@ -327,18 +352,28 @@ def analyze(
         raise ValueError("Grain identifiers must be unique.")
     spacing = calibration or Calibration(1.0, 1.0, "px")
     pixel_area = spacing.x_per_pixel * spacing.y_per_pixel
-    if roi is None:
-        valid = np.ones((height, width), dtype=np.bool_)
-    else:
-        valid = np.zeros((height, width), dtype=np.bool_)
-        rx, ry, region = _mask(roi, width, height)
-        if region.size:
-            valid[ry:ry + region.shape[0], rx:rx + region.shape[1]] = region
-    valid_count = int(np.count_nonzero(valid))
-    if not valid_count:
-        raise ValueError("The analysis region contains no image pixels.")
+    # A new project needs only the image dimensions. Do not allocate
+    # full-frame masks or start the numerical runtime until there is work.
+    confirmed = any(g.confirmed for g in grain_list)
+    if roi is not None or confirmed:
+        import numpy as np
 
-    union = np.zeros_like(valid)
+    valid = None
+    valid_count = width * height
+    if roi is not None:
+        rx, ry, region = _mask(roi, width, height)
+        valid_count = int(np.count_nonzero(region))
+        if not valid_count:
+            raise ValueError("The analysis region contains no image pixels.")
+        if confirmed:
+            if region.shape == (height, width):
+                valid = region
+            else:
+                valid = np.zeros((height, width), dtype=np.bool_)
+                valid[ry:ry + region.shape[0], rx:rx + region.shape[1]] = region
+        del region
+
+    union = np.zeros((height, width), dtype=np.bool_) if confirmed else None
     results = []
     for grain in grain_list:
         if not grain.confirmed:
@@ -354,17 +389,21 @@ def analyze(
             results.append(Measurement(grain.id, "empty"))
             continue
         cropped = np.s_[y:y + footprint.shape[0], x:x + footprint.shape[1]]
-        inside = footprint & valid[cropped]
-        count = int(np.count_nonzero(inside))
-        if not count:
-            results.append(Measurement(grain.id, "outside"))
-            continue
+        if valid is None:
+            inside, count = footprint, total
+            edge = _touches_image_boundary(inside, x, y, width, height)
+        else:
+            inside = footprint & valid[cropped]
+            count = int(np.count_nonzero(inside))
+            if not count:
+                results.append(Measurement(grain.id, "outside"))
+                continue
+            edge = count < total or _touches_roi_boundary(inside, x, y, valid)
         union[cropped] |= inside
-        edge = count < total or _touches_roi_boundary(inside, x, y, valid)
         results.append(_measure(
             grain.id, inside, x, y, count, spacing.x_per_pixel, spacing.y_per_pixel, edge,
         ))
-    target = int(np.count_nonzero(union))
+    target = int(np.count_nonzero(union)) if union is not None else 0
     counts = {status: 0 for status in ("complete", "edge", "pending", "outside", "empty")}
     for measurement in results:
         counts[measurement.status] += 1
@@ -381,11 +420,14 @@ def _completed_components(mask: np.ndarray, span_limit=None):
     Merge only labels from the previous/current row. A finished region can be
     size-filtered immediately without keeping the entire unfiltered run map.
     """
+    import numpy as np
+
     previous = []
     active = {}
     next_label = 0
+    padded = np.zeros(mask.shape[1] + 2, dtype=np.bool_)
     for y, row in enumerate(mask):
-        padded = np.pad(row, (1, 1))
+        padded[1:-1] = row
         boundaries = np.flatnonzero(padded[:-1] != padded[1:]).tolist()
         current = []
         aliases = {}
@@ -436,14 +478,16 @@ def _component_spans(mask: np.ndarray) -> list[tuple[int, list[tuple[int, int, i
 
 
 def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: float) -> Polygon:
+    import numpy as np
+
     top = spans[0][0]
     bottom = spans[-1][0] + 1
     left = min(start for _, start, _ in spans)
     right = max(stop for _, _, stop in spans)
-    local = np.zeros((bottom - top, right - left), dtype=np.bool_)
+    pad = np.zeros((bottom - top + 2, right - left + 2), dtype=np.bool_)
+    local = pad[1:-1, 1:-1]
     for y, start, stop in spans:
         local[y - top, start - left:stop - left] = True
-    pad = np.pad(local, 1)
     sides = (
         (pad[:-2, 1:-1], (0, 0), (1, 0)),
         (pad[1:-1, 2:], (1, 0), (1, 1)),
@@ -473,13 +517,14 @@ def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: flo
         ring = [start]
         while current != start:
             ring.append(current)
-            incoming = direction(previous, current)
-            next_point = min(
-                links[current], key=lambda point: turns[(direction(current, point) - incoming) % 4],
-            )
-            links[current].remove(next_point)
-            if not links[current]:
+            choices = links[current]
+            if len(choices) == 1:
+                next_point = choices[0]
                 del links[current]
+            else:
+                incoming = direction(previous, current)
+                next_point = min(choices, key=lambda point: turns[(direction(current, point) - incoming) % 4])
+                choices.remove(next_point)
             previous, current = current, next_point
         shifted = ring[1:] + ring[:1]
         area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(ring, shifted))
@@ -502,6 +547,9 @@ def suggest_grains(
     This is an image-intensity aid. It works on a reduced preview when the
     longest axis exceeds 960 pixels; its output uses the full image's coordinates.
     """
+    import numpy as np
+    from PIL import Image
+
     if not 0 <= threshold <= 255 or polarity not in ("bright", "dark"):
         raise ValueError("Choose a threshold from 0 to 255 and bright or dark polarity.")
     if not math.isfinite(min_area) or min_area <= 0 or limit < 0:
@@ -567,6 +615,8 @@ def draw_overlay(
     image: Image.Image, grains: Iterable[Grain], roi: Optional[Polygon] = None,
     analysis: Optional[Analysis] = None, *, labels=True,
 ) -> Image.Image:
+    from PIL import ImageDraw, ImageFont
+
     annotated = image.convert("RGB")
     canvas = ImageDraw.Draw(annotated)
     stroke = max(2, round(max(image.size) / 1400))

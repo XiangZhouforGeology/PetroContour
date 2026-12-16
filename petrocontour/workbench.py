@@ -9,14 +9,10 @@ from PySide6.QtWidgets import (
     QProgressBar, QSpinBox, QVBoxLayout,
 )
 
-from .analysis_session import compute_results, scoped_grains
-from .core import Polygon
+from .core import Polygon, SegmentationLimitError
 from .minerals import mineral_picker
 from .window_frame import SurfaceDialog
-from .csd_segmentation import SegmentationConfig, SegmentationLimitError
 from .project_output import default_directory, save_results
-from .result_view import ResultDialog
-from .segmentation import apply_segmentation, segment_maps, segment_photo, segment_samples
 
 
 class _Task(QThread):
@@ -120,6 +116,9 @@ class WorkbenchMixin:
     def _segment_settings(self):
         if not self.project:
             return
+        from .csd_segmentation import SegmentationConfig
+        from .segmentation import segment_photo
+
         dialog, form = self._form("按亮度或颜色分割", "segment")
         previous = self.project.segmentation
         method = QComboBox()
@@ -169,7 +168,12 @@ class WorkbenchMixin:
 
     def _automatic(self):
         if self.project:
-            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi))
+            def extract():
+                from .segmentation import segment_photo
+
+                return segment_photo(self._display, self.project.roi)
+
+            self._run_segmentation(extract)
 
     def _import_masks(self):
         if not self.project:
@@ -190,9 +194,13 @@ class WorkbenchMixin:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             args = list(map(Path, paths)), self.photo.image.size, self.project.roi, minimum.value()
             split = by_value.isChecked()
+            from .segmentation import segment_maps
+
             self._run_segmentation(lambda: segment_maps(*args, by_value=split))
 
     def _apply_samples(self, dialog):
+        from .segmentation import segment_samples
+
         row = dialog.table.currentRow() if dialog.scope.currentData() == "selected" else None
         args = dialog.result, [(s.x, s.y) for s in dialog.samples], dialog.minimum.value(), row
         targets = [s.mineral for s in dialog.samples]
@@ -214,6 +222,9 @@ class WorkbenchMixin:
         project = self.project
 
         def segment():
+            from .analysis_session import compute_results
+            from .segmentation import apply_segmentation
+
             replacement = apply_segmentation(project, *extract())
             return compute_results(replacement, size)
 
@@ -251,6 +262,8 @@ class WorkbenchMixin:
         self._review_selection_project = None
 
     def _results_for(self, options, parent):
+        from .analysis_session import compute_results
+
         if self._last_result and options == self.project.options and self._last_result.project == self.project:
             return self._last_result
         size = self.photo.image.size
@@ -268,6 +281,9 @@ class WorkbenchMixin:
         if not self.project or not self.project.grains:
             self.notice("请先自动分割、导入掩膜或圈定颗粒。")
             return
+        from .analysis_session import scoped_grains
+        from .result_view import ResultDialog
+
         self._metadata_edited()
         options = self.project.options
         if not scoped_grains(self.project):
@@ -333,8 +349,8 @@ class WorkbenchMixin:
         self.export_btn.setEnabled(grains)
         self.results_btn.setEnabled(grains)
         self.results_btn.setText("查看结果" if self._last_result or not grains else "重算并查看结果")
-        self.scope_info.setVisible(grains)
         if self.project:
+            self.scope_info.setVisible(grains)
             self.export_btn.setToolTip("重算并更新同名产物，保留其他文件。\n" + str(default_directory(self.photo.path)))
             options = self.project.options
             mode = "仅已确认" if options.confirmed_only else "含待复核" if any(

@@ -48,8 +48,10 @@ def stylesheet(key):
     return _STYLE.substitute(THEMES[key], assets=assets.as_posix())
 
 
+# A family list on every widget triggers a costly font scan on Windows.
+# Let Qt resolve missing glyphs and style the Latin headings separately.
 _STYLE = Template("""
-* { font-family: "Microsoft YaHei UI", "Segoe UI"; color: $ink; font-size: 12px; }
+* { font-family: "Microsoft YaHei UI"; color: $ink; font-size: 12px; }
 QMainWindow { background: transparent; }
 QWidget#workspace, QDialog { background: $bg; }
 QWidget#workspace[roundedWindow="true"] { border-radius: 14px; }

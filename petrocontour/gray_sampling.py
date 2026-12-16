@@ -11,7 +11,7 @@ from typing import Iterable
 import numpy as np
 from PIL import Image, ImageOps
 
-from .core import Polygon, _component_spans, _mask
+from .core import Polygon, _completed_components, _mask
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,22 @@ def _parameters(samples: Iterable[float], tolerance: float, min_area_px: int):
 
 
 def _assign(plane, output, roi_mask, values, original_labels, radius):
+    # An RGB/L image has only 256 possible intensities. Resolve all ties once
+    # with the same matching code as floating-point and high-bit-depth inputs.
+    if plane.dtype == np.uint8:
+        lookup = np.empty((1, 256), dtype=np.uint16)
+        _match_levels(np.arange(256)[None, :], lookup, None, values, original_labels, radius)
+        rows = max(1, 131_072 // plane.shape[1])
+        for start in range(0, plane.shape[0], rows):
+            part = slice(start, start + rows)
+            output[part] = lookup[0, plane[part]]
+            if roi_mask is not None:
+                output[part][~roi_mask[part]] = 0
+        return
+    _match_levels(plane, output, roi_mask, values, original_labels, radius)
+
+
+def _match_levels(plane, output, roi_mask, values, original_labels, radius):
     # Process a bounded number of pixels per step. Binary search needs only the
     # two neighboring gray levels, regardless of the number of samples.
     rows_per_block = max(1, 131_072 // plane.shape[1])
@@ -138,10 +154,16 @@ def recognize_grays(
 
     matched = labels > 0
     if minimum > 1:
-        for size, spans in _component_spans(matched):
-            if size < minimum:
+        for spans in _completed_components(matched):
+            if len(spans) < minimum and sum(right - left for _, left, right in spans) < minimum:
                 for y, left, right in spans:
                     labels[y, left:right] = 0
                     matched[y, left:right] = False
-    class_counts = tuple(map(int, np.bincount(labels.ravel(), minlength=len(levels) + 1)[1:]))
+    # bincount converts its input to native integer width. Bound that scratch
+    # buffer even when a micrograph contains tens of millions of pixels.
+    flat = labels.ravel()
+    totals = np.zeros(len(levels) + 1, dtype=np.int64)
+    for start in range(0, flat.size, 131_072):
+        totals += np.bincount(flat[start:start + 131_072], minlength=len(totals))
+    class_counts = tuple(map(int, totals[1:]))
     return GrayResult(labels, matched, levels, radius, class_counts, count)

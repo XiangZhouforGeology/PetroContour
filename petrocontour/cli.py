@@ -2,10 +2,15 @@ import argparse
 import os
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 from . import __version__
+
+
+def _configure_desktop():
+    # The desktop worker measures small arrays and 2x2 matrices. A BLAS pool
+    # per logical CPU commits hundreds of MiB on Windows for no useful gain.
+    # Keep any explicit user choice. Do not change library or CLI callers.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
 def main(argv=None):
@@ -22,13 +27,13 @@ def main(argv=None):
     parser.add_argument("--screenshot", metavar="PNG", type=Path, help="render the demo workspace to a PNG")
     parser.epilog = "Run PetroContour csd --help to calculate and export a crystal size distribution."
     args = parser.parse_args(argv)
+    _configure_desktop()
     if args.smoke:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from .project import export_analysis, load_project, save_project
     from .ui import MainWindow
 
     app = QApplication([sys.argv[0]])
@@ -59,12 +64,15 @@ def main(argv=None):
     if args.demo or args.smoke or args.screenshot:
         window.open_demo()
     if args.smoke:
+        from tempfile import TemporaryDirectory
+        from zipfile import ZipFile
+
         from PIL import Image
 
         from .core import Polygon, open_image
         from .gray_dialog import GraySamplingDialog
         from .gray_sampling import read_gray, recognize_grays
-        from .project import Project
+        from .project import Project, export_analysis, load_project, save_project
         from .review_geometry import pixel_area
 
         app.processEvents()

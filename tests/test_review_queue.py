@@ -2,7 +2,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QApplication, QTableWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QTableView, QVBoxLayout, QWidget
 
 from petrocontour.core import Measurement
 from petrocontour.review_queue import ReviewQueueMixin
@@ -32,13 +32,11 @@ class QueueHost(ReviewQueueMixin, QWidget):
         self.update_timer = SimpleNamespace(stop=lambda: None)
         self.message = ""
         layout = QVBoxLayout(self)
-        self.grain_table = QTableWidget(0, 4, self)
-        self.grain_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.grain_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.grain_table = QTableView(self)
+        self.grain_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self._build_review_controls(layout, lambda value: "—" if value is None else str(value),
                                     {"pending": "待复核", "complete": "完整", "edge": "触边"})
         layout.addWidget(self.grain_table)
-        self.grain_table.itemSelectionChanged.connect(self._table_selection)
         self._render_table()
 
     def _render_table(self):
@@ -80,7 +78,8 @@ class QueueHost(ReviewQueueMixin, QWidget):
         self.message = text
 
     def displayed_ids(self):
-        return [self.grain_table.item(row, 0).text() for row in range(self.grain_table.rowCount())]
+        model = self.grain_table.model()
+        return [model.index(row, 0).data() for row in range(model.rowCount())]
 
 
 @pytest.fixture

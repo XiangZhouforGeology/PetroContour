@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
 from .canvas import AnnotationCanvas
 from .guides import dialog_bar
 from .project_output import PALETTE
-from .rule_split import SingleCell, rectangular_split
 from .window_frame import SurfaceDialog
 
 
@@ -119,6 +118,8 @@ class RuleDialog(OutlinePreview):
         return f"宽长 1∶{self.ratio.value():g}，方向 {self.angle.value():g}°，长边 {self.columns.value()} 段"
 
     def calculate(self):
+        from .rule_split import SingleCell, rectangular_split
+
         try:
             parts = rectangular_split(self.grain.polygon, *self.size_px, ratio=self.ratio.value(),
                                       angle=self.angle.value(), columns=self.columns.value(),

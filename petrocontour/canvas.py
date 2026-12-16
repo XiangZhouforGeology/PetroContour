@@ -6,8 +6,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import math
 
-from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from typing import TYPE_CHECKING
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -23,6 +23,9 @@ from PySide6.QtWidgets import QMenu, QSizePolicy, QWidget
 from .theme import tone
 from .outline_export import INK
 
+if TYPE_CHECKING:
+    from PIL import Image
+
 Point = tuple[float, float]
 Ring = tuple[Point, ...]
 
@@ -32,7 +35,7 @@ _AMBER = QColor("#F2B96B")
 _CALIBRATION = QColor("#B9A6F7")
 _WHITE = QColor("#F3F5F7")
 _TILE_SIZE = 512
-_TILE_LIMIT = 72
+_TILE_LIMIT = 32
 _PREVIEW_EDGE = 2048
 
 
@@ -55,9 +58,13 @@ def _ring(points) -> Ring:
 def _path(exterior: Ring, holes: tuple[Ring, ...] = ()) -> QPainterPath:
     path = QPainterPath()
     path.setFillRule(Qt.FillRule.OddEvenFill)
+    path.reserve(len(exterior) + 1 + sum(len(h) + 1 for h in holes))
     for ring in (exterior, *holes):
         if ring:
-            path.addPolygon(QPolygonF([QPointF(*point) for point in ring]))
+            vertices = iter(ring)
+            path.moveTo(*next(vertices))
+            for point in vertices:
+                path.lineTo(*point)
             path.closeSubpath()
     return path
 
@@ -69,15 +76,34 @@ def _rgba(color: QColor, alpha: int) -> QColor:
 
 
 def _pil_to_qimage(image: Image.Image) -> QImage:
-    if image.mode == "RGBA":
+    if image.mode == "L":
+        fmt, channels = QImage.Format.Format_Grayscale8, 1
+    elif image.mode == "RGBA":
         fmt, channels = QImage.Format.Format_RGBA8888, 4
     else:
         if image.mode != "RGB":
             image = image.convert("RGB")
         fmt, channels = QImage.Format.Format_RGB888, 3
-    return QImage(
-        image.tobytes(), image.width, image.height, image.width * channels, fmt
-    ).copy()
+    stride = image.width * channels
+    if stride * image.height <= 1_048_576:
+        return QImage(image.tobytes(), image.width, image.height, stride, fmt).copy()
+    # Populate Qt-owned storage in strips to avoid a second full-size byte
+    # string during import. Qt pads odd-width rows to a 4-byte boundary.
+    result = QImage(image.width, image.height, fmt)
+    if result.isNull():
+        raise ValueError("无法分配图像预览内存。")
+    padded = result.bytesPerLine()
+    buffer = result.bits()
+    for top in range(0, image.height, 128):
+        bottom = min(image.height, top + 128)
+        data = image.crop((0, top, image.width, bottom)).tobytes()
+        if stride == padded:
+            buffer[top * padded:bottom * padded] = data
+        else:
+            for index in range(bottom - top):
+                offset = (top + index) * padded
+                buffer[offset:offset + stride] = data[index*stride:(index+1)*stride]
+    return result
 
 
 @dataclass(frozen=True)
@@ -141,6 +167,8 @@ class AnnotationCanvas(QWidget):
         self._image: QImage | Image.Image | None = None
         self._preview: QImage | None = None
         self._tiles: OrderedDict[tuple[int, int], QImage] = OrderedDict()
+        self._motion = QTimer(self, interval=110, singleShot=True)
+        self._motion.timeout.connect(self.update)
         self._image_rect = QRectF()
         self._zoom = 1.0
         self._offset = QPointF()
@@ -174,7 +202,7 @@ class AnnotationCanvas(QWidget):
         self.set_annotations(None, ())
         self._image = image
         self._preview = None
-        self._tiles.clear()
+        self._tiles = OrderedDict()
         self._image_rect = QRectF()
         if isinstance(image, QImage) and image.isNull():
             self._image = None
@@ -191,6 +219,8 @@ class AnnotationCanvas(QWidget):
             self._image_rect = QRectF(0, 0, image.width, image.height)
             longest = max(image.size)
             if longest > _PREVIEW_EDGE:
+                from PIL import Image
+
                 target = tuple(max(1, round(size * _PREVIEW_EDGE / longest)) for size in image.size)
                 preview = image.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
                 self._preview = _pil_to_qimage(preview)
@@ -206,17 +236,22 @@ class AnnotationCanvas(QWidget):
     def clear_image(self) -> None:
         self.set_image(None)
 
-    def show_subset(self, source, identifiers):
-        """Share immutable paths and image data for a modal calculation preview."""
+    def share_image(self, source):
+        """Reuse the source frame in a modal preview with its own view position."""
         self._image = source._image
         self._preview = source._preview
         self._image_rect = source._image_rect
+        self._tiles = source._tiles
+        self.setAcceptDrops(False)
+        self.fit_image()
+
+    def show_subset(self, source, identifiers):
+        """Share immutable paths and image data for a modal calculation preview."""
+        self.share_image(source)
         self._roi = source._roi
         self._grains = {key: source._grains[key] for key in identifiers if key in source._grains}
         self._colors = source._colors
         self._show_labels = False
-        self.setAcceptDrops(False)
-        self.fit_image()
 
     def set_annotations(self, roi, grains, calibration_line=None, *, roi_holes=()) -> None:
         """Refresh polygon overlays from owner-supplied coordinate sequences."""
@@ -292,6 +327,7 @@ class AnnotationCanvas(QWidget):
         self.update()
 
     def fit_image(self) -> None:
+        self._motion.stop()
         self._fit_on_resize = True
         if self._image is not None:
             self._zoom = self._fit_zoom()
@@ -392,6 +428,8 @@ class AnnotationCanvas(QWidget):
         self._zoom = self._bounded_zoom(factor)
         self._offset = anchor - scene_anchor * self._zoom
         self._fit_on_resize = False
+        if len(self._grains) > 500:
+            self._motion.start()
         self.zoom_changed.emit(self._zoom)
         self.update()
 
@@ -583,10 +621,28 @@ class AnnotationCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(self._roi)
         selected = self._grains.get(self._selected)
+        # Dense dashed borders dominate frame time during wheel and pan
+        # events. Use the very same paths with a simple pen until idle.
+        moving = self._motion.isActive()
         if self._show_unselected:
+            if moving:
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
             for grain in self._grains.values():
                 if grain is not selected and visible.intersects(grain.path.boundingRect()):
-                    self._paint_grain(painter, grain, False)
+                    if moving:
+                        tint = self._colors.get(grain.identifier, _BLUE)
+                        if self._layer == "mask":
+                            painter.setPen(Qt.PenStyle.NoPen)
+                            painter.setBrush(tint)
+                        else:
+                            painter.setPen(self._outline(QColor(INK) if self._layer == "contours" else tint, 1))
+                        painter.drawPath(grain.path)
+                    else:
+                        self._paint_grain(painter, grain, False)
+            if moving:
+                painter.restore()
         for key in self._highlighted:
             grain = self._grains.get(key)
             if grain is not None and visible.intersects(grain.path.boundingRect()):
@@ -597,7 +653,7 @@ class AnnotationCanvas(QWidget):
             self._paint_grain(painter, selected, True)
         painter.restore()
 
-        if self._show_labels:
+        if self._show_labels and not moving:
             self._paint_labels(painter, visible)
         if selected is not None and self._mode == "select":
             self._paint_handles(painter, selected, visible)
@@ -681,12 +737,13 @@ class AnnotationCanvas(QWidget):
         if grain is None or self._layer == "original":
             return None
         cursor = self._to_scene(view)
+        px, py = cursor.x(), cursor.y()
         limit = min(7.0 / self._zoom, 0.25 * min(grain.path.boundingRect().width(), grain.path.boundingRect().height()))
         best = None
         offset = 0
         for ring in grain.rings:
             for i, (x, y) in enumerate(ring):
-                distance = abs(x - cursor.x()) + abs(y - cursor.y())
+                distance = abs(x - px) + abs(y - py)
                 if distance <= limit:
                     limit, best = distance, offset + i
             offset += len(ring)
@@ -863,6 +920,8 @@ class AnnotationCanvas(QWidget):
         if self._pan_start is not None:
             self._offset = self._pan_offset + view - self._pan_start
             self._fit_on_resize = False
+            if len(self._grains) > 500:
+                self._motion.start()
         scene = self._to_scene(view)
         self._hover = _xy(scene) if self._image_rect.contains(scene) else None
         self.cursor_changed.emit(self._hover)

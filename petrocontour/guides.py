@@ -306,6 +306,9 @@ def dialog_bar(dialog, title, topic):
 
 def form_dialog(parent, title, topic="review", accept="应用"):
     dialog = SurfaceDialog(parent)
+    # Leave fields available to the caller immediately after exec(), then
+    # release the complete form when control returns to the event loop.
+    dialog.finished.connect(dialog.deleteLater)
     dialog.setWindowTitle(title)
     dialog.setMinimumWidth(405)
     layout = QVBoxLayout(dialog)

@@ -1,10 +1,5 @@
 """Transparent line work. SVG coordinates remain on the oriented photo's pixel grid."""
 
-from xml.etree import ElementTree as ET
-
-from PIL import Image, ImageDraw, ImageFont
-
-
 FILES = {"contours.png", "contours-numbered.png", "contours.svg", "contours-numbered.svg"}
 INK = "#174da1"
 
@@ -31,6 +26,8 @@ def _number(v):
 
 def contour_svg(grains, size, *, labels=False):
     """One independently editable compound path per grain, no bitmap or clipping wrapper."""
+    from xml.etree import ElementTree as ET
+
     w, h = size
     root = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", version="1.1",
                       width=str(w), height=str(h), viewBox=f"0 0 {w} {h}")
@@ -54,6 +51,8 @@ def contour_svg(grains, size, *, labels=False):
 
 def write_contours(folder, grains, size):
     """Write both variants without retaining multiple full-resolution raster buffers."""
+    from PIL import Image, ImageDraw, ImageFont
+
     grains = tuple(grains)
     for suffix in ("", "-numbered"):
         (folder / f"contours{suffix}.svg").write_bytes(contour_svg(grains, size, labels=bool(suffix)))

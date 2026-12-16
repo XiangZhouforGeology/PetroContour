@@ -2,20 +2,18 @@ from dataclasses import replace
 import math
 from pathlib import Path
 
-from PIL import Image
-from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, QSignalBlocker, QTimer
+from PySide6.QtGui import QAction, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
-    QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget,
+    QStackedWidget, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import __version__
 from .canvas import AnnotationCanvas
 from .core import Calibration, Polygon, analyze, open_image, suggest_grains
-from .analysis_session import measure
 from .project_output import colors_for, open_photo_project
 from .workbench import WorkbenchMixin
 from .vector_review import VectorReviewMixin
@@ -25,7 +23,6 @@ from .guides import form_dialog, guide_button, show_guide
 from .window_frame import SurfaceDialog, WindowBar
 from .project import Project, export_analysis, load_project, photo_sha256, save_project, target_names
 from .practice import PHOTO, PracticeComparison, load_practice
-from .review_candidates import plan_candidates
 from .review_edit import ReviewEditMixin
 from .review_export import ReviewExportMixin
 from .review_history import ReviewHistoryMixin
@@ -230,7 +227,6 @@ class MainWindow(
         self.sidebar.setMinimumWidth(352)
         self.sidebar.setMaximumWidth(405)
         self.sidebar.addWidget(self._build_welcome())
-        self.sidebar.addWidget(self._build_right())
         self.splitter.addWidget(self.sidebar)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([250, 920, 370])
@@ -390,8 +386,11 @@ class MainWindow(
         layout.setSpacing(10)
         layout.addWidget(label("先用薄片练习", "section"))
         preview = label("")
-        preview.setPixmap(QPixmap(str(PHOTO)).scaled(
-            312, 184, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        # Decode at thumbnail size. QPixmap(filename) also keeps the full
+        # practice slide in Qt's global pixmap cache on an empty workspace.
+        reader = QImageReader(str(PHOTO))
+        reader.setScaledSize(reader.size().scaled(QSize(312, 184), Qt.AspectRatioMode.KeepAspectRatio))
+        preview.setPixmap(QPixmap.fromImage(reader.read()))
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview.setFixedHeight(184)
         layout.addWidget(preview)
@@ -491,17 +490,14 @@ class MainWindow(
         self.histogram = SizeHistogram()
         layout.addWidget(self.histogram)
         layout.addWidget(label("颗粒测量表", "smallTitle"))
-        self.grain_table = QTableWidget(0, 4)
-        self.grain_table.setHorizontalHeaderLabels(["编号", "状态", "面积", "等效径"])
+        self.grain_table = QTableView()
         self.grain_table.verticalHeader().hide()
         self.grain_table.verticalHeader().setDefaultSectionSize(23)
         self.grain_table.horizontalHeader().setSectionResizeMode(self.grain_table.horizontalHeader().ResizeMode.Stretch)
-        self.grain_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.grain_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.grain_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.grain_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.grain_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         self.grain_table.setAlternatingRowColors(True)
-        self.grain_table.itemSelectionChanged.connect(self._table_selection)
-        self.grain_table.cellClicked.connect(self._fit_table_selection)
+        self.grain_table.clicked.connect(self._fit_table_selection)
         self.grain_table.setToolTip("选择行可居中查看颗粒。按住 Ctrl 或 Shift 多选，可同时查看选区。")
         self.grain_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.grain_table.setMinimumHeight(150)
@@ -639,6 +635,8 @@ class MainWindow(
     def _open_photo(self, path):
         if not self._allow_replace():
             return False
+        from PIL import Image
+
         try:
             photo = open_image(Path(path).resolve())
             # Only seed a fresh project from the welcome screen. A matching
@@ -673,6 +671,8 @@ class MainWindow(
     def _open_project(self, path):
         if not path or not self._allow_replace():
             return
+        from PIL import Image
+
         try:
             project = load_project(Path(path))
             relinked = False
@@ -724,6 +724,10 @@ class MainWindow(
                 self.fail("无法对照练习薄片", error)
 
     def _activate(self, photo, project, path=None, dirty=False):
+        # The review panel and its models are only needed after opening a
+        # project. Keep the same widgets and signal connections on later loads.
+        if self.sidebar.count() == 1:
+            self.sidebar.addWidget(self._build_right())
         self.update_timer.stop()
         self._last_result = None
         self.analysis = None
@@ -733,13 +737,11 @@ class MainWindow(
         self.layer.setCurrentIndex(1)
         self.inspector.verticalScrollBar().setValue(0)
         self._display = photo.image
-        if photo.path.is_file():
-            with Image.open(photo.path) as original:
-                if original.mode in {"I", "F"} or original.mode.startswith("I;16"):
-                    from .gray_dialog import _display_image
-                    from .gray_sampling import open_gray
+        if photo.source_mode in {"I", "F"} or photo.source_mode.startswith("I;16"):
+            from .gray_dialog import _display_image
+            from .gray_sampling import open_gray
 
-                    self._display = _display_image(photo, open_gray(photo.path))
+            self._display = _display_image(photo, open_gray(photo.path))
         self.photo = photo
         self.project = project
         self._track_project(path)
@@ -817,7 +819,8 @@ class MainWindow(
             widget.setEnabled(project is not None)
         self._title()
         self._update_result_state()
-        self._refresh_details()
+        if project:
+            self._refresh_details()
 
     def _title(self):
         stem = self.project.specimen or self.project.image_path.name if self.project else ""
@@ -1064,6 +1067,8 @@ class MainWindow(
         self._apply_review_candidates(candidates, keep_pending.isChecked(), duplicate_cutoff.value() / 100)
 
     def _apply_review_candidates(self, candidates, keep_pending, duplicate_coverage):
+        from .review_candidates import plan_candidates
+
         if not candidates:
             self.notice("未找到满足条件的候选。")
             return
@@ -1121,6 +1126,8 @@ class MainWindow(
             elif self._last_result and self._last_result.grains == tuple(p.grains):
                 self._measured = self._last_result.analysis
             else:
+                from .analysis_session import measure
+
                 self._measured = measure(p.grains, photo.image.size, p.roi, p.calibration)
         except ValueError as error:
             self.analysis = None
@@ -1153,6 +1160,8 @@ class MainWindow(
         self._update_result_state()
 
     def _render_table(self):
+        if self.project is None:
+            return
         self._render_review_rows()
         self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
         self._refresh_details()
@@ -1197,9 +1206,9 @@ class MainWindow(
         if row is None:
             return
         table = self.grain_table
-        item = table.item(row, 0)
-        table.scrollToItem(item)
-        box = table.visualItemRect(item)
+        index = table.model().index(row, 0)
+        table.scrollTo(index)
+        box = table.visualRect(index)
         center = table.viewport().mapTo(self.inspector.widget(), box.center())
         self.inspector.ensureVisible(center.x(), center.y(), 0, box.height() // 2 + 4)
 

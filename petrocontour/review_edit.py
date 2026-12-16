@@ -7,9 +7,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDialog, QDoubleSpinBox, QLabel, QMenu, QSpinBox, QToolButton
 
 from .core import Polygon
-from .review_geometry import (
-    add_hole, clip_polygon, merge_grains, pixel_area, remove_hole, simplify_polygon, split_grain,
-)
 
 
 def _bounds(polygon):
@@ -99,6 +96,8 @@ class ReviewEditMixin:
             self.mode_hint.setText(f"点选两端确定切线。{mode}")
 
     def _apply_review_cut(self, points):
+        from .review_geometry import pixel_area, split_grain
+
         grain = self._review_grain()
         if grain is None:
             self.set_mode("select")
@@ -150,6 +149,8 @@ class ReviewEditMixin:
             self._apply_review_merge(grain, *partners, max_gap=gap.value())
 
     def _apply_review_merge(self, grain, *partners, max_gap=0):
+        from .review_geometry import merge_grains
+
         selected = {grain.id, *(g.id for g in partners)}
         try:
             polygon = merge_grains(
@@ -176,6 +177,8 @@ class ReviewEditMixin:
             self.mode_hint.setText("点击描绘颗粒内部孔洞，双击或按 Enter 闭合。")
 
     def _apply_review_hole(self, points):
+        from .review_geometry import add_hole
+
         grain = self._review_grain()
         if grain is None:
             self.set_mode("select")
@@ -204,6 +207,8 @@ class ReviewEditMixin:
             self._apply_remove_hole(grain, choices.currentData())
 
     def _apply_remove_hole(self, grain, index):
+        from .review_geometry import remove_hole
+
         polygon = remove_hole(grain.polygon, index)
         self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已填回孔洞，等待复核。")
 
@@ -219,6 +224,8 @@ class ReviewEditMixin:
             self._apply_review_simplify(grain, tolerance.value())
 
     def _apply_review_simplify(self, grain, tolerance):
+        from .review_geometry import simplify_polygon
+
         try:
             polygon = simplify_polygon(grain.polygon, self.photo.width, self.photo.height, tolerance=tolerance)
         except (ValueError, RuntimeError) as error:
@@ -232,6 +239,8 @@ class ReviewEditMixin:
         self._replace_review_grains(grain, {grain.id}, (polygon,), f"{grain.id} 已从 {before} 个顶点简化到 {after} 个。")
 
     def _clip_review_grain(self):
+        from .review_geometry import clip_polygon, pixel_area
+
         grain = self._review_grain()
         if grain is None or self.project.roi is None:
             return

@@ -6,16 +6,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import numpy as np
-from PIL import Image, ImageColor
-
 from .core import _mask, _spreadsheet_text, draw_overlay, write_measurements, write_summary
-from .csd_export import write_csd_outputs
-from .csd_inputs import from_analysis
 from .outline_export import FILES as CONTOUR_FILES, write_contours
-from .csd_workflow import _write_grains
 from .project import ProjectError, load_project, photo_sha256, save_project
-from .review_masks import review_roi_mask
 
 
 PALETTE = ("#63b5ff", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#53d3da", "#ef816a", "#c8e99a")
@@ -108,6 +101,11 @@ def _shape_files(folder, report, groups):
 
 
 def _render(folder, result, image):
+    import numpy as np
+    from PIL import Image, ImageColor
+
+    from .review_masks import review_roi_mask
+
     project, analysis = result.project, result.analysis
     save_project(folder / "project.pcproj", project, destination_dir=folder.parent)
     metadata = dict(result.metadata, project_sha256=photo_sha256(folder / "project.pcproj"))
@@ -140,6 +138,10 @@ def _render(folder, result, image):
     )
     _shape_files(folder, result.metadata["shape_report"], result.metadata["size_groups"])
     if result.rows:
+        from .csd_export import write_csd_outputs
+        from .csd_inputs import from_analysis
+        from .csd_workflow import _write_grains
+
         write_csd_outputs(folder, result.rows, metadata)
         _write_grains(folder / "observed_grains.csv", from_analysis(analysis).grains)
 

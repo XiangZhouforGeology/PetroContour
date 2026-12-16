@@ -143,14 +143,14 @@ def test_flag_filter_and_note_search_intersect_with_status(workbench):
     window._update_review_mark(second, "更新备注", review_note="PL29 对照")
     window.recalculate()
     window.review_search.setText("pl29")
-    assert window.grain_table.rowCount() == 0
+    assert window.grain_table.model().rowCount() == 0
     window.review_note_search.setChecked(True)
-    assert window.grain_table.rowCount() == 2
+    assert window.grain_table.model().rowCount() == 2
     window.review_flag_filter.setChecked(True)
-    assert window.grain_table.rowCount() == 1
-    assert window.grain_table.item(0, 0).text() == first.id
+    assert window.grain_table.model().rowCount() == 1
+    assert window.grain_table.model().index(0, 0).data() == first.id
     window.review_status.setCurrentIndex(window.review_status.findData("complete"))
-    assert window.grain_table.rowCount() == 0
+    assert window.grain_table.model().rowCount() == 0
 
 
 def test_rerunning_candidates_keeps_pending_by_default_and_undoes_as_one_edit(workbench):

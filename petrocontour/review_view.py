@@ -7,7 +7,6 @@ import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PIL import Image, ImageOps, PngImagePlugin
 from PySide6.QtWidgets import QDialog, QDoubleSpinBox, QFileDialog, QSpinBox
 
 from .project import photo_sha256
@@ -16,6 +15,8 @@ from .guides import form_dialog
 
 def write_particle_context_png(path, photo, grain, padding: int = 24, *, source_sha256=None):
     """Export the oriented source pixels around one grain with its original coordinates."""
+    from PIL import Image, ImageOps, PngImagePlugin
+
     target = Path(path)
     if target.resolve() == photo.path.resolve():
         raise ValueError("请选择和原图不同的文件名。")

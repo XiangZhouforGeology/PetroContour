@@ -3,17 +3,61 @@
 from dataclasses import replace
 import math
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QLocale, QSignalBlocker, Qt
+from PySide6.QtCore import (
+    QAbstractTableModel, QItemSelection, QItemSelectionModel, QLocale, QModelIndex, QSignalBlocker, Qt,
+)
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QTableWidgetItem,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
 )
+
+
+class ReviewModel(QAbstractTableModel):
+    """Keep the measurement rows and format only the cells requested by Qt."""
+
+    def __init__(self, table, display, statuses):
+        super().__init__(table)
+        self.display = display
+        self.statuses = statuses
+        self.headers = ("编号", "状态", "面积", "等效径")
+        self.rows = ()
+
+    def reset_rows(self, headers, rows):
+        self.beginResetModel()
+        self.headers, self.rows = headers, rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.headers)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
+            return self.headers[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            return Qt.AlignmentFlag.AlignCenter
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return None
+        m = self.rows[index.row()]
+        column = index.column()
+        if column == 0:
+            return m.grain_id
+        if column == 1:
+            return self.statuses.get(m.status, m.status)
+        return self.display(m.area if column == 2 else m.equivalent_diameter)
 
 
 class ReviewQueueMixin:
     def _build_review_controls(self, layout, display, status_labels):
-        self._review_display = display
-        self._review_status_labels = status_labels
+        self.grain_table.setModel(ReviewModel(self.grain_table, display, status_labels))
+        self.grain_table.selectionModel().selectionChanged.connect(self._table_selection)
         self._review_rows_by_id = {}
         self._review_pending_ids = []
         self._review_selection_project = None
@@ -179,28 +223,14 @@ class ReviewQueueMixin:
             selected_ids.add(self.selection)
         self._review_rows_by_id = {m.grain_id: row for row, m in enumerate(measurements)}
         self._review_pending_ids = [m.grain_id for m in measurements if m.status == "pending"]
-        with QSignalBlocker(table):
-            table.setHorizontalHeaderLabels(headers)
-            table.clearSelection()
-            table.setRowCount(len(measurements))
-            for row, measurement in enumerate(measurements):
-                values = (
-                    measurement.grain_id,
-                    self._review_status_labels.get(measurement.status, measurement.status),
-                    self._review_display(measurement.area),
-                    self._review_display(measurement.equivalent_diameter),
-                )
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    item.setToolTip(value)
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                    table.setItem(row, column, item)
+        selection = table.selectionModel()
+        model = table.model()
+        with QSignalBlocker(selection):
+            model.reset_rows(headers, measurements)
             indexes = QItemSelection()
-            model = table.model()
             for grain_id, row in self._review_rows_by_id.items():
                 if grain_id in selected_ids:
-                    indexes.select(model.index(row, 0), model.index(row, table.columnCount() - 1))
-            selection = table.selectionModel()
+                    indexes.select(model.index(row, 0), model.index(row, model.columnCount() - 1))
             selection.select(indexes, QItemSelectionModel.SelectionFlag.Select)
             active_row = self._review_rows_by_id.get(self.selection)
             if active_row is not None:
@@ -210,31 +240,30 @@ class ReviewQueueMixin:
 
     def _select_review_row(self, grain_id, others=()):
         table = self.grain_table
-        with QSignalBlocker(table):
+        with QSignalBlocker(table.selectionModel()):
             table.clearSelection()
             row = self._review_rows_by_id.get(grain_id)
             if row is not None:
                 table.selectRow(row)
-                table.scrollToItem(table.item(row, 0))
+                table.scrollTo(table.model().index(row, 0))
             flags = QItemSelectionModel.SelectionFlag
             for key in others:
                 other = self._review_rows_by_id.get(key)
                 if other is not None:
                     table.selectionModel().select(table.model().index(other, 0), flags.Select | flags.Rows)
+        table.viewport().update()
         self._sync_pending_controls(grain_id)
 
     def _review_focus_id(self):
         selected_ids = self._selected_review_ids()
-        row = self.grain_table.currentRow()
-        active = self.grain_table.item(row, 0) if row >= 0 else None
-        grain_id = active.text() if active is not None and active.text() in selected_ids else next(iter(selected_ids), None)
+        active = self.grain_table.currentIndex().siblingAtColumn(0).data()
+        grain_id = active if active in selected_ids else next(iter(selected_ids), None)
         self._sync_pending_controls(grain_id)
         return grain_id
 
     def _selected_review_ids(self):
         table = self.grain_table
-        return [table.item(index.row(), 0).text() for index in table.selectionModel().selectedRows()
-                if table.item(index.row(), 0) is not None]
+        return [index.data() for index in table.selectionModel().selectedRows()]
 
     def _pending_neighbour(self, anchor, direction):
         row = self._review_rows_by_id.get(anchor)
@@ -266,8 +295,9 @@ class ReviewQueueMixin:
         # Route navigation through the same selection signal as a mouse or arrow key.
         row = self._review_rows_by_id[grain_id]
         flags = QItemSelectionModel.SelectionFlag
-        self.grain_table.setCurrentCell(row, 0, flags.ClearAndSelect | flags.Rows)
-        self.grain_table.scrollToItem(self.grain_table.item(row, 0))
+        index = self.grain_table.model().index(row, 0)
+        self.grain_table.selectionModel().setCurrentIndex(index, flags.ClearAndSelect | flags.Rows)
+        self.grain_table.scrollTo(index)
 
     def _navigate_pending(self, direction):
         grain_id = self._pending_neighbour(self.selection, direction)
