@@ -49,6 +49,9 @@ try {
     $common = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
     $installArguments = $common + @("/SP-", "/LANG=en", ('/DIR="{0}"' -f $install), ('/LOG="{0}"' -f $installLog))
     Invoke-CheckedProcess $installerPath $installArguments "Installation"
+    if (-not (Select-String -LiteralPath $installLog -Pattern '--check-install' -SimpleMatch -Quiet)) {
+        throw "Installation did not run the first-use desktop check."
+    }
     foreach ($item in @($program, $uninstaller, $registry, $shortcut)) {
         if (-not (Test-Path -LiteralPath $item)) {
             throw "Installation did not create $item"
@@ -73,6 +76,7 @@ try {
     $previousQtPlatform = $env:QT_QPA_PLATFORM
     try {
         $env:QT_QPA_PLATFORM = "windows"
+        Invoke-CheckedProcess $program @("--check-install") "First-use desktop check" -Timeout 35
         Invoke-CheckedProcess $program @("--smoke") "Installed application smoke test" -Timeout 35
     } finally {
         $env:QT_QPA_PLATFORM = $previousQtPlatform

@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (
     QProgressBar, QSpinBox, QVBoxLayout,
 )
 
-from .core import Polygon, SegmentationLimitError
+from .canvas import prepare_paths
+from .core import Polygon, ReviewCache, SegmentationLimitError
 from .minerals import mineral_picker
 from .window_frame import SurfaceDialog
 from .project_output import default_directory, save_results
@@ -36,21 +37,27 @@ class _Busy(SurfaceDialog):
         pass
 
 
-def run_task(parent, message, work):
-    dialog = _Busy(parent)
-    dialog.setWindowTitle("PetroContour")
-    dialog.setMinimumWidth(365)
-    layout = QVBoxLayout(dialog)
-    layout.addWidget(QLabel(message))
-    layout.addWidget(QProgressBar(minimum=0, maximum=0, textVisible=False))
+def run_task(parent, message, work, *, error_title="操作未完成"):
     task = _Task(work)
-    task.finished.connect(dialog.accept, Qt.ConnectionType.QueuedConnection)
     task.start()
-    dialog.exec()
-    task.wait()
-    dialog.deleteLater()
+    # Avoid flashing a second window for small photos. Connect before testing
+    # isFinished so even a worker finishing during construction cannot strand it.
+    if not task.wait(25):
+        dialog = _Busy(parent)
+        dialog.setWindowTitle("PetroContour")
+        dialog.setMinimumWidth(365)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(message))
+        layout.addWidget(QProgressBar(minimum=0, maximum=0, textVisible=False))
+        task.finished.connect(dialog.accept, Qt.ConnectionType.QueuedConnection)
+        if not task.isFinished():
+            dialog.exec()
+        task.wait()
+        dialog.deleteLater()
     if task.error is not None:
-        QMessageBox.warning(parent, "操作未完成", task.error)
+        if error_title is None:
+            raise ValueError(task.error)
+        QMessageBox.warning(parent, error_title, task.error)
         return None
     return task.result
 
@@ -168,12 +175,24 @@ class WorkbenchMixin:
 
     def _automatic(self):
         if self.project:
+            # Only the raw, deterministic extraction is reusable. Never copy
+            # edited outlines or reviewed flags into a new segmentation.
+            roi = self.project.roi
+            previous = self._automatic_source
+            extracted = None
+
             def extract():
+                nonlocal extracted
                 from .segmentation import segment_photo
 
-                return segment_photo(self._display, self.project.roi)
+                if previous is not None and previous[0] is roi:
+                    return previous[1], dict(previous[2])
+                outlines, settings = segment_photo(self._display, roi)
+                extracted = roi, outlines, dict(settings)
+                return outlines, settings
 
-            self._run_segmentation(extract)
+            if self._run_segmentation(extract) and extracted is not None:
+                self._automatic_source = extracted
 
     def _import_masks(self):
         if not self.project:
@@ -220,18 +239,21 @@ class WorkbenchMixin:
         self._metadata_edited()
         size = self.photo.image.size
         project = self.project
+        cache = ReviewCache()
 
         def segment():
             from .analysis_session import compute_results
             from .segmentation import apply_segmentation
 
             replacement = apply_segmentation(project, *extract())
-            return compute_results(replacement, size)
+            return compute_results(replacement, size, cache=cache), prepare_paths(replacement.grains, size)
 
         result = run_task(parent, "正在分割原图、测量颗粒并计算晶体粒度分布…", segment)
         if result is None:
             return
+        result, paths = result
         self._record_revision("重新分割并计算")
+        self._review_cache = cache
         updated = result.project
         project.grains, project.next_id = list(updated.grains), updated.next_id
         project.segmentation, project.options = updated.segmentation, updated.options
@@ -239,7 +261,7 @@ class WorkbenchMixin:
         self.layer.setCurrentIndex(1)
         self.set_mode("select")
         self.selection = None
-        self._refresh_annotations()
+        self._refresh_annotations(prepared=paths)
         self._last_result = result
         self.update_timer.stop()
         self.recalculate()

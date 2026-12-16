@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 
@@ -12,10 +12,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .canvas import AnnotationCanvas
-from .core import Calibration, Polygon, analyze, open_image, suggest_grains
+from .canvas import AnnotationCanvas, PreparedPaths, prepare_paths, prepare_preview
+from .core import Calibration, Photo, Polygon, ReviewCache, analyze, open_image, suggest_grains
 from .project_output import colors_for, open_photo_project
-from .workbench import WorkbenchMixin
+from .workbench import WorkbenchMixin, run_task
 from .vector_review import VectorReviewMixin
 from .minerals import choose_targets, mineral_picker
 from .mineral_notes import OBSERVATION_NOTES
@@ -43,6 +43,31 @@ TOOLS = {
     "roi": ("圈定分析区", "R", "点击添加顶点，双击或按 Enter 闭合。"),
     "grain": ("补画漏掉的颗粒", "G", "沿颗粒边界点击，双击或按 Enter 闭合。"),
 }
+
+
+@dataclass
+class _PreparedPhoto:
+    display: object
+    preview: object
+    paths: PreparedPaths
+    cache: ReviewCache
+
+
+def _prepare_photo(photo: Photo, project: Project) -> _PreparedPhoto:
+    display = photo.image
+    if photo.source_mode in {"I", "F"} or photo.source_mode.startswith("I;16"):
+        from .gray_dialog import _display_image
+        from .gray_sampling import open_gray
+
+        display = _display_image(photo, open_gray(photo.path))
+    cache = ReviewCache()
+    if project.grains:
+        try:
+            cache.measure_all(project.grains, photo.image.size, project.roi, project.calibration)
+        except ValueError:
+            # Keep invalid ROIs editable. recalculate() shows the reason.
+            pass
+    return _PreparedPhoto(display, prepare_preview(display), prepare_paths(project.grains, photo.image.size), cache)
 
 
 def label(text, style=None, wrap=False):
@@ -388,7 +413,8 @@ class MainWindow(
         preview = label("")
         # Decode at thumbnail size. QPixmap(filename) also keeps the full
         # practice slide in Qt's global pixmap cache on an empty workspace.
-        reader = QImageReader(str(PHOTO))
+        self.welcome_preview = preview
+        reader = QImageReader(str(PHOTO), b"jpeg")
         reader.setScaledSize(reader.size().scaled(QSize(312, 184), Qt.AspectRatioMode.KeepAspectRatio))
         preview.setPixmap(QPixmap.fromImage(reader.read()))
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -635,33 +661,34 @@ class MainWindow(
     def _open_photo(self, path):
         if not self._allow_replace():
             return False
-        from PIL import Image
+        target, illumination = self._observation_fields() if self.project is None else ("", "")
 
-        try:
+        def load():
             photo = open_image(Path(path).resolve())
-            # Only seed a fresh project from the welcome screen. A matching
-            # sidecar or legacy snapshot takes precedence, even for blank fields.
-            target, illumination = self._observation_fields() if self.project is None else ("", "")
             project = Project(photo.path, photo_sha256(photo.path), photo.image.size, photo.source_size, photo.orientation,
                               specimen=photo.path.stem, target=target, illumination=illumination)
+            project_file = error_text = None
             if photo.path == PHOTO:
-                self._activate(photo, project)
-                self.notice("已打开内置原图。请另存工程以保留修改。")
-                return True
-            try:
-                project, project_file, message = open_photo_project(project)
-            except (OSError, ValueError) as error:
-                self._activate(photo, project, dirty=True)
-                self.notice("原图旁无法创建工程，可继续操作。请点“保存工程”另选目录。")
-                self.message.setToolTip(str(error))
-                return True
-            self._activate(photo, project, project_file)
-            step = "点击颗粒查看测量与类别。" if project.grains else "可先标定比例尺，再圈定有效分析区。"
-            self.notice(f"{message} · {project_file.name}　{step}")
-            return True
-        except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
-            self.fail("无法导入图像", error)
+                message = "已打开内置原图。请另存工程以保留修改。"
+            else:
+                try:
+                    project, project_file, action = open_photo_project(project)
+                    step = "点击颗粒查看测量与类别。" if project.grains else "可先标定比例尺，再圈定有效分析区。"
+                    message = f"{action} · {project_file.name}　{step}"
+                except (OSError, ValueError) as error:
+                    error_text = str(error)
+                    message = "原图旁无法创建工程，可继续操作。请点“保存工程”另选目录。"
+            return photo, project, project_file, message, error_text, _prepare_photo(photo, project)
+
+        loaded = run_task(self, "正在读取原图、校验工程并生成预览…", load, error_title="无法导入图像")
+        if loaded is None:
             return False
+        photo, project, project_file, message, error_text, prepared = loaded
+        self._activate(photo, project, project_file, dirty=error_text is not None, prepared=prepared)
+        self.notice(message)
+        if error_text is not None:
+            self.message.setToolTip(error_text)
+        return True
 
     def choose_project(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开 PetroContour 项目", "", "PetroContour 项目 (*.pcproj)")
@@ -671,27 +698,31 @@ class MainWindow(
     def _open_project(self, path):
         if not path or not self._allow_replace():
             return
-        from PIL import Image
+        project = run_task(self, "正在读取工程轮廓…", lambda: load_project(Path(path)), error_title="无法打开项目")
+        if project is None:
+            return
+        relinked = not project.image_path.is_file()
+        if relinked:
+            replacement, _ = QFileDialog.getOpenFileName(self, "重新关联项目原图", str(Path(path).parent), IMAGE_FILTER)
+            if not replacement:
+                return
+            project.image_path = Path(replacement).resolve()
 
-        try:
-            project = load_project(Path(path))
-            relinked = False
-            if not project.image_path.is_file():
-                replacement, _ = QFileDialog.getOpenFileName(self, "重新关联项目原图", str(Path(path).parent), IMAGE_FILTER)
-                if not replacement:
-                    return
-                project.image_path = Path(replacement).resolve()
-                relinked = True
+        def load():
             photo = open_image(project.image_path)
             if project.image_size and photo.image.size != project.image_size:
                 raise ValueError("原图尺寸与项目记录不一致。")
             if project.sha256 and photo_sha256(project.image_path) != project.sha256:
                 raise ValueError("原图校验值与项目记录不一致。请关联同一张原图。")
-            template = Path(path).resolve() == PHOTO.with_suffix(".pcproj")
-            self._activate(photo, project, None if template else Path(path), dirty=relinked)
-            self.notice("项目已打开。")
-        except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
-            self.fail("无法打开项目", error)
+            return photo, _prepare_photo(photo, project)
+
+        loaded = run_task(self, "正在校验原图并恢复颗粒测量…", load, error_title="无法打开项目")
+        if loaded is None:
+            return
+        photo, prepared = loaded
+        template = Path(path).resolve() == PHOTO.with_suffix(".pcproj")
+        self._activate(photo, project, None if template else Path(path), dirty=relinked, prepared=prepared)
+        self.notice("项目已打开。")
 
     def open_example(self):
         example = MainWindow()
@@ -723,7 +754,7 @@ class MainWindow(
             except (OSError, ValueError) as error:
                 self.fail("无法对照练习薄片", error)
 
-    def _activate(self, photo, project, path=None, dirty=False):
+    def _activate(self, photo, project, path=None, dirty=False, *, prepared=None):
         # The review panel and its models are only needed after opening a
         # project. Keep the same widgets and signal connections on later loads.
         if self.sidebar.count() == 1:
@@ -732,16 +763,14 @@ class MainWindow(
         self._last_result = None
         self.analysis = None
         self._is_demo = photo.path == PHOTO
+        prepared = prepared or _prepare_photo(photo, project)
+        self._review_cache = prepared.cache
+        self._automatic_source = None
         self._measured = None
         self._reset_filters()
         self.layer.setCurrentIndex(1)
         self.inspector.verticalScrollBar().setValue(0)
-        self._display = photo.image
-        if photo.source_mode in {"I", "F"} or photo.source_mode.startswith("I;16"):
-            from .gray_dialog import _display_image
-            from .gray_sampling import open_gray
-
-            self._display = _display_image(photo, open_gray(photo.path))
+        self._display = prepared.display
         self.photo = photo
         self.project = project
         self._track_project(path)
@@ -749,10 +778,10 @@ class MainWindow(
         self.history.clear()
         self.redo_history.clear()
         self.dirty = dirty
-        self.canvas.set_image(self._display)
+        self.canvas.set_image(self._display, preview=prepared.preview)
         self._sync_project()
         self.set_mode("select")
-        self._refresh_annotations()
+        self._refresh_annotations(prepared=prepared.paths)
         self.update_timer.stop()
         self.recalculate()
 
@@ -777,7 +806,8 @@ class MainWindow(
             raise ValueError("请选择独立的工程文件，不能覆盖原图或符号链接。")
         if path == self.project_path and self._file_stamp(path) != self._project_stamp:
             raise ValueError("此工程已在其他位置修改或移动。请用“更多工具”中的“工程另存为”保留当前版本。")
-        save_project(path, self.project)
+        project = self.project
+        run_task(self, "正在保存工程与复核轮廓…", lambda: save_project(path, project), error_title=None)
         self._track_project(path)
         self.dirty = False
         self._title()
@@ -865,7 +895,7 @@ class MainWindow(
             self.dirty = True
             self._title()
 
-    def _refresh_annotations(self):
+    def _refresh_annotations(self, *, prepared=None):
         self._last_result = None
         p = self.project
         self._show_segment_settings()
@@ -874,9 +904,10 @@ class MainWindow(
             self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
             self.canvas.set_annotations(
                 p.roi.points if p.roi else None,
-                [(g.id, g.polygon.points, g.polygon.rings[1:], g.confirmed) for g in p.grains],
+                ((g.id, g.polygon.points, g.polygon.rings[1:], g.confirmed) for g in p.grains),
                 p.calibration_line,
                 roi_holes=p.roi.holes if p.roi else (),
+                prepared=prepared,
             )
             if self.selection not in {g.id for g in p.grains}:
                 self.selection = None
@@ -1120,15 +1151,13 @@ class MainWindow(
             return
         p, photo = self.project, self.photo
         try:
-            self.analysis = analyze(photo.width, photo.height, p.grains, p.roi, p.calibration)
+            self.analysis = analyze(photo.width, photo.height, p.grains, p.roi, p.calibration, cache=self._review_cache)
             if not self.analysis.summary.pending_count:
                 self._measured = self.analysis
             elif self._last_result and self._last_result.grains == tuple(p.grains):
                 self._measured = self._last_result.analysis
             else:
-                from .analysis_session import measure
-
-                self._measured = measure(p.grains, photo.image.size, p.roi, p.calibration)
+                self._measured = self._review_cache.measure_all(p.grains, photo.image.size, p.roi, p.calibration)
         except ValueError as error:
             self.analysis = None
             self._measured = None

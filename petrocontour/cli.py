@@ -24,6 +24,7 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=f"PetroContour {__version__}")
     parser.add_argument("--demo", action="store_true", help="open the included basalt teaching image")
     parser.add_argument("--smoke", action="store_true", help="validate the packaged desktop workflow")
+    parser.add_argument("--check-install", action="store_true", help="check the desktop and bundled resources without showing a window")
     parser.add_argument("--screenshot", metavar="PNG", type=Path, help="render the demo workspace to a PNG")
     parser.epilog = "Run PetroContour csd --help to calculate and export a crystal size distribution."
     args = parser.parse_args(argv)
@@ -36,15 +37,26 @@ def main(argv=None):
 
     from .ui import MainWindow
 
-    app = QApplication([sys.argv[0]])
+    app = QApplication([sys.argv[0], "-style", "Fusion"])
     app.setApplicationName("PetroContour")
     app.setApplicationVersion(__version__)
     app.setOrganizationName("PetroContour")
-    app.setStyle("Fusion")
     # On Windows the animated placeholder receives the first click before
     # the real list is visible. Keep popups immediate within PetroContour.
     app.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
     window = MainWindow()
+    if args.check_install:
+        # Exercise the native platform and the actual welcome screen once during
+        # setup. No project, event loop, tray icon or resident helper is needed.
+        window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        window.show()
+        app.processEvents()
+        ready = (not window.windowIcon().pixmap(32, 32).isNull()
+                 and not window.welcome_preview.pixmap().isNull()
+                 and window.target.isEnabled() and window.illumination.isEnabled()
+                 and window.project is None)
+        window.close()
+        return 0 if ready else 25
     window.show()
     if args.smoke:
         from PySide6.QtTest import QTest

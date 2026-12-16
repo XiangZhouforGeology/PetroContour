@@ -135,7 +135,6 @@ def save_project(path: Path, project: Project, *, destination_dir=None, create_o
         "illumination": project.illumination,
         "notes": project.notes,
         "roi": _polygon_dict(project.roi),
-        "grains": [_grain_record(grain) for grain in project.grains],
         "calibration": (
             {
                 "x_per_pixel": calibration.x_per_pixel,
@@ -152,8 +151,16 @@ def save_project(path: Path, project: Project, *, destination_dir=None, create_o
             mode="w", encoding="utf-8", dir=path.parent, prefix=".petrocontour-", delete=False
         ) as file:
             temporary = Path(file.name)
-            json.dump(record, file, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            file.write("\n")
+            # Encode one particle at a time. The fast JSON encoder never has
+            # to allocate a string for the full collection of vertices.
+            encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            file.write(encoder.encode(record)[:-1])
+            file.write(',"grains":[')
+            for index, grain in enumerate(project.grains):
+                if index:
+                    file.write(",")
+                file.write(encoder.encode(_grain_record(grain)))
+            file.write("]}\n")
             file.flush()
             os.fsync(file.fileno())
         if not create_only:
@@ -181,13 +188,31 @@ def _polygon(record, *, multipart=False):
     extra = record.get("islands", [])
     if not isinstance(extra, list) or (extra and not multipart):
         raise ProjectError("此处不支持分离片段。")
-    return Polygon(_points(record["points"]), tuple(_points(hole) for hole in record.get("holes", ())),
+    # Polygon already normalizes and validates every vertex, including holes.
+    return Polygon(record["points"], record.get("holes", ()),
                    tuple(_polygon(part) for part in extra))
+
+
+def _read_record(path):
+    # Each trace can repeat the same pixel coordinates millions of times.
+    # Share exact JSON numbers only within this read. A Python number hook
+    # also lets the GUI run during long calls to the JSON decoder.
+    numbers = {}
+
+    def number(text):
+        value = numbers.get(text)
+        if value is None:
+            value = float(text)
+            if len(numbers) < 32_768 and len(text) <= 24:
+                numbers[text] = value
+        return value
+
+    return json.loads(path.read_text(encoding="utf-8-sig"), parse_float=number)
 
 
 def load_project(path: Path) -> Project:
     try:
-        record = json.loads(path.read_text(encoding="utf-8-sig"))
+        record = _read_record(path)
         if record["schema_version"] not in (1, 2, 3):
             raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
         if not isinstance(record.get("segmentation", {}), dict):
@@ -216,7 +241,11 @@ def load_project(path: Path) -> Project:
             segmentation=record.get("segmentation", {}),
         )
         identifiers = set()
-        for item in record.get("grains", ()):
+        records = record.get("grains", [])
+        if not isinstance(records, list):
+            raise ProjectError("项目中的颗粒列表无效。")
+        for index, item in enumerate(records):
+            records[index] = None  # release the decoded lists as immutable rings replace them
             grain_id = item["id"]
             polygon = _polygon(item["polygon"], multipart=record["schema_version"] >= 3)
             confirmed = item.get("confirmed", True)

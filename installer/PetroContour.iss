@@ -52,6 +52,12 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh"; MessagesFile: "{#ChineseMessages}"
 #endif
 
+[CustomMessages]
+en.CheckDesktop=Checking the PetroContour window and resources for first use...
+#ifdef ChineseMessages
+zh.CheckDesktop=正在检查 PetroContour 窗口和资源，准备首次启动…
+#endif
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -63,4 +69,5 @@ Name: "{group}\PetroContour"; Filename: "{app}\PetroContour.exe"; WorkingDir: "{
 Name: "{autodesktop}\PetroContour"; Filename: "{app}\PetroContour.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\PetroContour.exe"; Parameters: "--check-install"; WorkingDir: "{app}"; StatusMsg: "{cm:CheckDesktop}"; Flags: runhidden waituntilterminated
 Filename: "{app}\PetroContour.exe"; Description: "{cm:LaunchProgram,PetroContour}"; Flags: nowait postinstall skipifsilent

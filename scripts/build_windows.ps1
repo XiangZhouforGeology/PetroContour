@@ -150,6 +150,16 @@ VSVersionInfo(
         $env:PYINSTALLER_CONFIG_DIR = $previousPyInstallerConfig
     }
 
+    # Qt only reads bundled JPEG, SVG and ICO assets. Source photographs,
+    # including TIFF, are decoded by Pillow. Avoid probing unused Qt plugins.
+    $formats = Join-Path $payload "_internal\PySide6\plugins\imageformats"
+    foreach ($codec in @("qgif", "qicns", "qtga", "qtiff", "qwbmp", "qwebp")) {
+        $plugin = Join-Path $formats "$codec.dll"
+        if (Test-Path -LiteralPath $plugin -PathType Leaf) {
+            Remove-Item -LiteralPath $plugin
+        }
+    }
+
     foreach ($name in @("THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.txt")) {
         $file = Join-Path $root $name
         if (Test-Path -LiteralPath $file -PathType Leaf) {

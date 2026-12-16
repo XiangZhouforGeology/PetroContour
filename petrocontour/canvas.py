@@ -75,6 +75,17 @@ def _rgba(color: QColor, alpha: int) -> QColor:
     return color
 
 
+def prepare_preview(image: Image.Image) -> QImage:
+    """Produce an independent Qt raster on a worker, never a GUI pixmap."""
+    longest = max(image.size)
+    if longest > _PREVIEW_EDGE:
+        from PIL import Image
+
+        target = tuple(max(1, round(size * _PREVIEW_EDGE / longest)) for size in image.size)
+        image = image.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
+    return _pil_to_qimage(image)
+
+
 def _pil_to_qimage(image: Image.Image) -> QImage:
     if image.mode == "L":
         fmt, channels = QImage.Format.Format_Grayscale8, 1
@@ -117,6 +128,53 @@ class _Grain:
     @property
     def rings(self):
         return (self.exterior, *self.holes)
+
+
+@dataclass(frozen=True)
+class PreparedPaths:
+    paths: dict
+    overview: QImage | None
+
+
+def _overview(paths, size, colors):
+    """A bounded overlay for dense zoomed-out views. Hit tests remain vector based."""
+    width, height = size
+    scale = min(0.65, _PREVIEW_EDGE / max(size))
+    image = QImage(max(1, round(width * scale)), max(1, round(height * scale)),
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    if image.isNull():
+        return None
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.scale(image.width() / width, image.height() / height)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        last = None
+        for key, grain in paths.items():
+            color = colors.get(key, _BLUE)
+            if color != last:
+                painter.setBrush(_rgba(color, 180))
+                last = color
+            painter.drawPath(grain.path)
+    finally:
+        painter.end()
+    return image
+
+
+def prepare_paths(grains, size):
+    """Build independent vector paths before handing the project to Qt."""
+    paths = {}
+    for g in grains:
+        exterior, holes = g.polygon.points, g.polygon.rings[1:]
+        paths[g.id] = _Grain(g.id, exterior, holes, _path(exterior, holes), g.confirmed)
+    overview = None
+    if len(paths) > 500:
+        from .project_output import colors_for
+
+        palette = colors_for(grains)
+        overview = _overview(paths, size, {g.id: palette[g.category] for g in grains})
+    return PreparedPaths(paths, overview)
 
 
 class AnnotationCanvas(QWidget):
@@ -180,6 +238,7 @@ class AnnotationCanvas(QWidget):
         self._roi = QPainterPath()
         self._calibration: tuple[Point, Point] | None = None
         self._grains: dict[object, _Grain] = {}
+        self._overview = None
         self._selected: object = None
         self._highlighted = set()
         self._show_labels = True
@@ -196,7 +255,7 @@ class AnnotationCanvas(QWidget):
         self._open_button = QRectF()
         self._open_button_pressed = False
 
-    def set_image(self, image: QImage | Image.Image | None) -> None:
+    def set_image(self, image: QImage | Image.Image | None, *, preview=None) -> None:
         """Set an already oriented image, or clear the canvas with None."""
         self.cancel_drawing()
         self.set_annotations(None, ())
@@ -217,15 +276,12 @@ class AnnotationCanvas(QWidget):
                 )
         elif image is not None:
             self._image_rect = QRectF(0, 0, image.width, image.height)
-            longest = max(image.size)
-            if longest > _PREVIEW_EDGE:
-                from PIL import Image
-
-                target = tuple(max(1, round(size * _PREVIEW_EDGE / longest)) for size in image.size)
-                preview = image.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
-                self._preview = _pil_to_qimage(preview)
+            if preview is None:
+                preview = prepare_preview(image)
+            if max(image.size) > _PREVIEW_EDGE:
+                self._preview = preview
             else:
-                self._image = _pil_to_qimage(image)
+                self._image = preview
 
         self._hover = None
         self._selected = None
@@ -248,20 +304,27 @@ class AnnotationCanvas(QWidget):
     def show_subset(self, source, identifiers):
         """Share immutable paths and image data for a modal calculation preview."""
         self.share_image(source)
+        self._overview = None
         self._roi = source._roi
         self._grains = {key: source._grains[key] for key in identifiers if key in source._grains}
         self._colors = source._colors
         self._show_labels = False
 
-    def set_annotations(self, roi, grains, calibration_line=None, *, roi_holes=()) -> None:
+    def set_annotations(self, roi, grains, calibration_line=None, *, roi_holes=(), prepared=None) -> None:
         """Refresh polygon overlays from owner-supplied coordinate sequences."""
         self._roi = _path(_ring(roi), tuple(_ring(hole) for hole in roi_holes)) if roi is not None else QPainterPath()
-        previous, self._grains = self._grains, {}
-        for identifier, exterior, *extra in grains:
+        previous = self._grains
+        self._grains = prepared.paths if prepared is not None else {}
+        self._overview = prepared.overview if prepared is not None else None
+        for identifier, exterior, *extra in (() if prepared is not None else grains):
+            cached = previous.get(identifier)
+            confirmed = extra[1] if len(extra) > 1 else True
+            if (cached and cached.exterior is exterior and cached.holes == (extra[0] if extra else ())
+                    and cached.confirmed == confirmed):
+                self._grains[identifier] = cached
+                continue
             exterior = _ring(exterior)
             holes = tuple(_ring(hole) for hole in extra[0]) if extra and extra[0] else ()
-            confirmed = extra[1] if len(extra) > 1 else True
-            cached = previous.get(identifier)
             if cached and cached.exterior == exterior and cached.holes == holes:
                 path = cached.path
             else:
@@ -302,7 +365,9 @@ class AnnotationCanvas(QWidget):
         self.update()
 
     def set_colors(self, colors):
-        self._colors = {key: QColor(color) for key, color in colors.items()}
+        self._overview = None
+        palette = {color: QColor(color) for color in set(c for c in colors.values() if isinstance(c, str))}
+        self._colors = {key: palette[c] if isinstance(c, str) else QColor(c) for key, c in colors.items()}
         self.update()
 
     def set_unselected_visible(self, enabled: bool) -> None:
@@ -450,7 +515,7 @@ class AnnotationCanvas(QWidget):
     def _paint_image(self, painter: QPainter, visible: QRectF) -> None:
         image = self._image
         preview_zoom = self._preview.width() / self._image_rect.width() if self._preview is not None else 0
-        if self._preview is not None and self._zoom <= preview_zoom * 1.25:
+        if self._preview is not None and self._zoom <= preview_zoom * (3 if self._motion.isActive() else 1.25):
             painter.drawImage(self._image_rect, self._preview)
         elif isinstance(image, QImage):
             painter.drawImage(self._image_rect, image)
@@ -485,7 +550,7 @@ class AnnotationCanvas(QWidget):
         # At overview scale a screen-width dashed stroke can be several
         # times wider than a whole particle. Use the actual footprint until
         # zoomed in. Selection and hit testing still use the original path.
-        if not selected and self._zoom < 0.25 and len(self._grains) > 500:
+        if not selected and self._zoom < 0.5 and len(self._grains) > 500:
             if self._layer == "mask" or self._show_fills:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(tint if self._layer == "mask" else _rgba(tint, 180))
@@ -624,7 +689,16 @@ class AnnotationCanvas(QWidget):
         # Dense dashed borders dominate frame time during wheel and pan
         # events. Use the very same paths with a simple pen until idle.
         moving = self._motion.isActive()
-        if self._show_unselected:
+        overview = (self._layer == "overlay" and self._show_unselected and self._show_fills
+                    and self._edit is None and len(self._grains) > 500 and self._zoom < (0.65 if moving else 0.5))
+        if overview and self._overview is None and self._colors:
+            # A geometry or palette change invalidates the old preview.
+            size = int(self._image_rect.width()), int(self._image_rect.height())
+            self._overview = _overview(self._grains, size, self._colors)
+        if (overview and self._overview is not None and
+                (moving or self._zoom * self._image_rect.width() <= self._overview.width() * 1.25)):
+            painter.drawImage(self._image_rect, self._overview)
+        elif self._show_unselected:
             if moving:
                 painter.save()
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)

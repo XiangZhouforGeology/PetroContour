@@ -2,14 +2,16 @@
 
 ## 给使用者
 
-请从 [PetroContour 正式发布页](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) 下载 x64 安装程序，检查版本与该版本的签名说明。v0.2.6 的安装程序未签名，可能出现“Windows 已保护你的电脑”。
+请从 [PetroContour 正式发布页](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) 下载 x64 安装程序，检查版本与该版本的签名说明。v0.2.7 的安装程序未签名，可能出现“Windows 已保护你的电脑”。
+
+安装和覆盖安装的最后一步会在后台启动一次 `PetroContour.exe --check-install`，检查实际窗口、图标、缩略图和选项是否可用。此步骤需要几秒钟，不打开研究数据，不增加开机自启，检查完即退出。直接复制程序目录会跳过此步骤。详见[启动和大图操作实测](VALIDATION.md)。
 
 [微软对 SmartScreen 信誉的说明](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)指出，文件下载信誉与发布者信誉都会影响提示。即使带有有效签名，新文件也可能出现提醒。不要关闭系统防护。来源不明确、校验不一致或单位有安装限制时，请停止安装并联系管理员。
 
 在 PowerShell 中切换到下载目录，执行以下命令。将输出的 SHA-256 与上面发布页中该版本的完整值逐字核对。校验值只能用来核对文件内容，无法代替发布者身份验证。
 
 ```powershell
-$setup = ".\PetroContour-0.2.6-windows-x64-setup.exe"
+$setup = ".\PetroContour-0.2.7-windows-x64-setup.exe"
 Get-FileHash -LiteralPath $setup -Algorithm SHA256
 Get-AuthenticodeSignature -LiteralPath $setup | Select-Object Status, SignerCertificate
 ```

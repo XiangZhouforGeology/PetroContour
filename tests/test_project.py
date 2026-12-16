@@ -36,6 +36,42 @@ def test_project_roundtrip_uses_relative_source_and_preserves_data(tmp_path, res
     assert load_project(path) == research_project
 
 
+def test_large_project_json_preserves_fractional_points_and_shared_values(tmp_path, research_project):
+    path = tmp_path / "复核.pcproj"
+    research_project.notes = '交接记录\n"grains":[{}]，🪨'
+    shape = Polygon(((4.125, 5), (12.99999999, 4), (12, 12), (4.125, 12)))
+    for _ in range(500):
+        research_project.add_grain(shape, confirmed=False, review_note='颗粒 "A"')
+    save_project(path, research_project)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert len(record["grains"]) == 502 and record["notes"] == research_project.notes
+    # Also read external writers' whitespace, BOM and key order.
+    path.write_text(json.dumps(record, sort_keys=True, indent=2), encoding="utf-8-sig")
+    restored = load_project(path)
+    assert restored == research_project
+    assert restored.grains[-1].polygon.points[0][0] is restored.grains[-2].polygon.points[0][0]
+
+
+def test_interrupted_particle_encoding_preserves_previous_project(tmp_path, research_project, monkeypatch):
+    from petrocontour import project
+
+    path = tmp_path / "项目.pcproj"
+    save_project(path, research_project)
+    original = path.read_bytes()
+    encode = project._grain_record
+
+    def broken(grain):
+        if grain.id == research_project.grains[-1].id:
+            raise OSError("storage full")
+        return encode(grain)
+
+    monkeypatch.setattr(project, "_grain_record", broken)
+    with pytest.raises(OSError, match="storage full"):
+        save_project(path, research_project)
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".petrocontour-*"))
+
+
 def test_moving_project_and_source_together_relinks_path(tmp_path, research_project):
     original = tmp_path / "初始"
     original.mkdir()
@@ -58,6 +94,7 @@ def test_moving_project_and_source_together_relinks_path(tmp_path, research_proj
         lambda p: p["image"].update(oriented_size=[-1, 40]),
         lambda p: p["image"].update(exif_orientation=99),
         lambda p: p["grains"].append(p["grains"][0]),
+        lambda p: p.update(grains={}),
         lambda p: p["grains"][0].update(confirmed="yes"),
         lambda p: p["grains"][0].update(polygon=None),
         lambda p: p["calibration"].update(x_per_pixel=0),

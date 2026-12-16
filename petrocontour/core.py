@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional, Sequence
 
@@ -337,24 +337,98 @@ def _measure(
     )
 
 
+@dataclass(slots=True)
+class _Footprint:
+    polygon: Polygon
+    measurement: Measurement
+    cropped: tuple
+    mask: np.ndarray
+    pending: Measurement
+    row: Measurement
+
+
+class ReviewCache:
+    """Bounded screen-only measurements for one project's immutable polygons.
+
+    Keep small, clipped masks so a changed union can be reconstructed exactly,
+    even for overlapping grains. Never retain a full-frame union or ROI here.
+    """
+
+    limit = 16 * 1024 * 1024
+
+    def __init__(self):
+        self._context = None
+        self._entries = {}
+        self._bytes = 0
+        self._all = None
+
+    def prepare(self, width, height, roi, calibration, grains):
+        context = width, height, roi, calibration
+        if self._context != context:
+            self._context = context
+            self._entries.clear()
+            self._bytes = 0
+            self._all = None
+        if self._entries:
+            current = {g.id: g.polygon for g in grains}
+            removed = [key for key, item in self._entries.items() if current.get(key) is not item.polygon]
+            for key in removed:
+                self._bytes -= self._entries.pop(key).mask.nbytes
+            if removed:
+                self._all = None
+
+    def remember(self, grain, measurement, cropped, inside):
+        if self._bytes + inside.nbytes <= self.limit:
+            # The fill routine can return a view backed by a larger array.
+            mask = inside if inside.flags.owndata else inside.copy()
+            self._entries[grain.id] = _Footprint(
+                grain.polygon, measurement, cropped, mask, Measurement(grain.id, "pending"),
+                replace(measurement, status="pending"),
+            )
+            self._bytes += mask.nbytes
+
+    def pending_row(self, measurement):
+        item = self._entries.get(measurement.grain_id)
+        if item is not None and item.measurement is measurement:
+            return item.row
+        return replace(measurement, status="pending")
+
+    def measure_all(self, grains, size, roi, calibration):
+        grains = tuple(grains)
+        if self._all is not None and self._context == (*size, roi, calibration):
+            previous, analysis = self._all
+            if len(previous) == len(grains) and all(
+                a.id == b.id and a.polygon is b.polygon for a, b in zip(previous, grains)
+            ):
+                return analysis
+        analysis = analyze(*size, grains, roi, calibration, cache=self, include_pending=True)
+        self._all = grains, analysis
+        return analysis
+
+
 def analyze(
     width: int,
     height: int,
     grains: Iterable[Grain],
     roi: Optional[Polygon] = None,
     calibration: Optional[Calibration] = None,
+    *,
+    cache: Optional[ReviewCache] = None,
+    include_pending: bool = False,
 ) -> Analysis:
-    """Measure confirmed contours in a pixel-center raster of the valid region."""
+    """Measure contours on pixel centers. By default only confirmed grains count."""
     if width <= 0 or height <= 0:
         raise ValueError("Image dimensions must be positive.")
     grain_list = list(grains)
     if len({grain.id for grain in grain_list}) != len(grain_list):
         raise ValueError("Grain identifiers must be unique.")
+    if cache is not None:
+        cache.prepare(width, height, roi, calibration, grain_list)
     spacing = calibration or Calibration(1.0, 1.0, "px")
     pixel_area = spacing.x_per_pixel * spacing.y_per_pixel
     # A new project needs only the image dimensions. Do not allocate
     # full-frame masks or start the numerical runtime until there is work.
-    confirmed = any(g.confirmed for g in grain_list)
+    confirmed = len(grain_list) if include_pending else sum(g.confirmed for g in grain_list)
     if roi is not None or confirmed:
         import numpy as np
 
@@ -373,11 +447,20 @@ def analyze(
                 valid[ry:ry + region.shape[0], rx:rx + region.shape[1]] = region
         del region
 
-    union = np.zeros((height, width), dtype=np.bool_) if confirmed else None
+    union = np.zeros((height, width), dtype=np.bool_) if confirmed > 1 else None
+    target = 0
     results = []
     for grain in grain_list:
-        if not grain.confirmed:
-            results.append(Measurement(grain.id, "pending"))
+        entry = cache._entries.get(grain.id) if cache is not None else None
+        if not include_pending and not grain.confirmed:
+            results.append(entry.pending if entry else Measurement(grain.id, "pending"))
+            continue
+        if entry is not None:
+            if union is not None:
+                union[entry.cropped] |= entry.mask
+            else:
+                target = int(np.count_nonzero(entry.mask))
+            results.append(entry.measurement)
             continue
         x, y, footprint = _mask(grain.polygon, width, height)
         if not footprint.size:
@@ -399,11 +482,17 @@ def analyze(
                 results.append(Measurement(grain.id, "outside"))
                 continue
             edge = count < total or _touches_roi_boundary(inside, x, y, valid)
-        union[cropped] |= inside
+        if union is not None:
+            union[cropped] |= inside
+        else:
+            target = count
         results.append(_measure(
             grain.id, inside, x, y, count, spacing.x_per_pixel, spacing.y_per_pixel, edge,
         ))
-    target = int(np.count_nonzero(union)) if union is not None else 0
+        if cache is not None:
+            cache.remember(grain, results[-1], cropped, inside)
+    if union is not None:
+        target = int(np.count_nonzero(union))
     counts = {status: 0 for status in ("complete", "edge", "pending", "outside", "empty")}
     for measurement in results:
         counts[measurement.status] += 1
@@ -477,7 +566,7 @@ def _component_spans(mask: np.ndarray) -> list[tuple[int, list[tuple[int, int, i
     return sorted(components, key=lambda pair: pair[1][0])
 
 
-def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: float) -> Polygon:
+def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: float, *, grid=None) -> Polygon:
     import numpy as np
 
     top = spans[0][0]
@@ -529,7 +618,8 @@ def _trace_spans(spans: list[tuple[int, int, int]], scale_x: float, scale_y: flo
         shifted = ring[1:] + ring[:1]
         area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(ring, shifted))
         corners = [
-            ((point[0] + left) * scale_x, (point[1] + top) * scale_y)
+            ((point[0] + left) * scale_x, (point[1] + top) * scale_y) if grid is None
+            else (grid[point[0] + left], grid[point[1] + top])
             for earlier, point, later in zip(ring[-1:] + ring[:-1], ring, shifted)
             if direction(earlier, point) != direction(point, later)
         ]

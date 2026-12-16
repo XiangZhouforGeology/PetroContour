@@ -103,8 +103,11 @@ def segment_photo(image, roi, config=None, *, target=""):
     # Release each component's scanlines as its editable contour is built.
     regions.reverse()
     outlines = []
+    # Full resolution contours share a small set of exact pixel coordinates.
+    # Keep this pool local and bounded, independent of future images.
+    grid = tuple(map(float, range(max(image.size) + 1))) if max(image.size) <= 65536 else None
     while regions:
-        outlines.append((target or category, _trace_spans(regions.pop(), 1.0, 1.0)))
+        outlines.append((target or category, _trace_spans(regions.pop(), 1.0, 1.0, grid=grid)))
     settings = {"source": "otsu" if automatic else "threshold", **asdict(config),
                 "raw_spans": raw_spans, "min_area_px": minimum}
     if removed:

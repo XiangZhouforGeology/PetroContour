@@ -325,6 +325,57 @@ def test_one_click_then_click_pending_edit_recompute_and_undo(window):
     assert w._results_for(w.project.options, w).rows == result.rows
 
 
+def test_repeat_automatic_reuses_only_original_geometry_and_releases_on_switch(window, monkeypatch, tmp_path):
+    import weakref
+    from petrocontour.core import Polygon, analyze
+
+    w = window
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    w._automatic()
+    first = w.project.grains[0]
+    w._select(first.id)
+    w.confirm_selected()
+    w._edit_polygon(first.id, [(x + 1, y) for x, y in first.polygon.points])
+    edited = w.project.grains[0]
+    assert edited.polygon != first.polygon
+    w._automatic()
+    second = w.project.grains[0]
+    assert second.id != first.id and second.polygon is first.polygon and not second.confirmed
+    w.undo()
+    w.recalculate()
+    assert w.project.grains[0] == edited
+    assert w._measured == analyze(*w.photo.image.size, w.project.grains, calibration=w.project.calibration,
+                                  include_pending=True)
+    w.project.roi = Polygon(((5, 5), (70, 5), (70, 90), (5, 90)))
+    w._automatic()
+    assert len(w.project.grains) == 1 and w.project.grains[0].polygon is not first.polygon
+    previous = [weakref.ref(x) for x in (w.photo, w.project, w._review_cache, w.project.grains[0].polygon)]
+    path = tmp_path / "another.tif"
+    Image.new("RGB", (160, 100), "black").save(path)
+    w.dirty = False
+    assert w._open_photo(path)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert w._automatic_source is None and not w.history and all(ref() is None for ref in previous)
+
+
+def test_dense_overview_discarded_on_change_and_source_switch(window):
+    from petrocontour.core import Polygon, Grain
+    from petrocontour.canvas import prepare_paths
+
+    canvas = window.canvas
+    polygon = Polygon(((10, 10), (55, 10), (55, 40), (10, 40)))
+    grains = [Grain(str(i), polygon, False) for i in range(501)]
+    prepared = prepare_paths(grains, (160, 100))
+    assert prepared.overview.pixelColor(15, 15).alpha() > 0
+    canvas.set_annotations(None, (), prepared=prepared)
+    assert canvas._overview is prepared.overview
+    canvas.set_colors({grain.id: "#ffffff" for grain in grains})
+    assert canvas._overview is None
+    canvas.set_annotations(None, (), prepared=prepared)
+    canvas.set_image(Image.new("L", (50, 40)))
+    assert canvas._overview is None and not canvas._grains
+
+
 def test_cancel_redraw_and_resegmentation_preserves_edits(window, monkeypatch):
     w = window
     w._automatic()

@@ -29,9 +29,11 @@ def scoped_grains(project):
                  and (not project.options.confirmed_only or g.confirmed))
 
 
-def measure(grains, size, roi, calibration):
+def measure(grains, size, roi, calibration, *, cache=None):
     # Review status belongs to the project. Inclusion here is an explicit calculation choice.
-    return analyze(*size, (g if g.confirmed else replace(g, confirmed=True) for g in grains), roi, calibration)
+    if cache is not None:
+        return cache.measure_all(grains, size, roi, calibration)
+    return analyze(*size, grains, roi, calibration, include_pending=True)
 
 
 def _profile(axes, observed):
@@ -85,12 +87,12 @@ def _size_groups(measurements, scale):
     return groups
 
 
-def compute_results(project, size):
+def compute_results(project, size, *, cache=None):
     project = replace(project, grains=list(project.grains))
     grains = scoped_grains(project)
     if not grains:
         raise ValueError("当前范围没有颗粒。请选择有颗粒的类别，或取消“仅已确认”。")
-    analysis = measure(grains, size, project.roi, project.calibration)
+    analysis = measure(grains, size, project.roi, project.calibration, cache=cache)
     summary = analysis.summary
     unreviewed = sum(not g.confirmed for g in grains)
     options = project.options

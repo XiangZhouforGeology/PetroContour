@@ -93,6 +93,21 @@ def _score(image: Image.Image, method: str) -> Image.Image:
     return Image.fromarray(chroma.astype(np.uint8))
 
 
+def _threshold_strip(score: Image.Image, config: SegmentationConfig) -> np.ndarray:
+    kernel = config.median_kernel
+    if kernel > 3:
+        score = score.filter(ImageFilter.MedianFilter(kernel))
+    values = np.asarray(score)
+    mask = values <= config.threshold if config.method == "dark" else values >= config.threshold
+    if kernel != 3:
+        return mask
+    # A thresholded 3x3 median passes precisely when at least five pixels
+    # pass that same inclusive threshold. Replicate image edges like Pillow.
+    padded = np.pad(mask.view(np.uint8), 1, mode="edge")
+    rows = padded[:, :-2] + padded[:, 1:-1] + padded[:, 2:]
+    return rows[:-2] + rows[1:-1] + rows[2:] >= 5
+
+
 def _threshold_roi(
     image: Image.Image, x: int, y: int, allowed: np.ndarray, config: SegmentationConfig,
     *, streaming: bool = False,
@@ -100,21 +115,18 @@ def _threshold_roi(
     """Threshold in strips to avoid allocating a full-resolution RGB copy."""
     height, width = allowed.shape
     feather = config.median_kernel // 2
-    denoise = ImageFilter.MedianFilter(config.median_kernel) if feather else None
     left, right = max(0, x - feather), min(image.width, x + width + feather)
     spans = 0
     for start in range(0, height, 256):
         stop = min(start + 256, height)
         top, bottom = max(0, y + start - feather), min(image.height, y + stop + feather)
         score = _score(image.crop((left, top, right, bottom)), config.method)
-        if denoise is not None:
-            score = score.filter(denoise)
         first_row, first_column = y + start - top, x - left
-        pixels = np.asarray(score)[
+        pixels = _threshold_strip(score, config)[
             first_row:first_row + stop - start, first_column:first_column + width,
         ]
         part = allowed[start:stop]
-        part &= pixels <= config.threshold if config.method == "dark" else pixels >= config.threshold
+        part &= pixels
         spans += int(np.count_nonzero(part[:, 0]))
         spans += int(np.count_nonzero(part[:, 1:] & ~part[:, :-1]))
         if not streaming and spans > config.max_spans:
