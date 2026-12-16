@@ -261,7 +261,8 @@ class WorkbenchMixin:
         self.layer.setCurrentIndex(1)
         self.set_mode("select")
         self.selection = None
-        self._refresh_annotations(prepared=paths)
+        self._refresh_annotations(prepared=paths, resume=True)
+        updated.review_areas = project.review_areas
         self._last_result = result
         self.update_timer.stop()
         self.recalculate()

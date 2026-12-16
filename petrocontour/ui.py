@@ -29,6 +29,7 @@ from .review_history import ReviewHistoryMixin
 from .review_marks import ReviewMarksMixin
 from .review_queue import ReviewQueueMixin
 from .review_view import ReviewViewMixin
+from .area_review import AreaReviewMixin
 from .theme import current_theme, remember_theme, stylesheet, tone
 from .controls import BrandMark, FileLabel, ImageToolbar, ThemeButton, WithHelp, option_help
 
@@ -150,7 +151,7 @@ class SizeHistogram(QWidget):
 
 class MainWindow(
     WorkbenchMixin, ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
-    VectorReviewMixin, QMainWindow,
+    AreaReviewMixin, VectorReviewMixin, QMainWindow,
 ):
     def __init__(self):
         super().__init__()
@@ -584,6 +585,9 @@ class MainWindow(
 
     def _guide_for_tool(self):
         mode = self.canvas._mode
+        if mode in {"area_box", "area_polygon"} or (mode == "select" and self._review_scope_ids is not None):
+            show_guide(self, "areas")
+            return
         topic = "review" if mode in {"redraw", "grain", "review_cut", "review_hole"} or (
             mode == "select" and self.selection) else "scale"
         if mode == "select" and not self.selection and self.project and self.project.calibration:
@@ -685,7 +689,8 @@ class MainWindow(
             return False
         photo, project, project_file, message, error_text, prepared = loaded
         self._activate(photo, project, project_file, dirty=error_text is not None, prepared=prepared)
-        self.notice(message)
+        self.notice(f"已恢复 {self.area_picker.currentText()} · {self.selection or '暂无选中颗粒'}"
+                    if self._review_scope_ids is not None and not error_text else message)
         if error_text is not None:
             self.message.setToolTip(error_text)
         return True
@@ -722,7 +727,8 @@ class MainWindow(
         photo, prepared = loaded
         template = Path(path).resolve() == PHOTO.with_suffix(".pcproj")
         self._activate(photo, project, None if template else Path(path), dirty=relinked, prepared=prepared)
-        self.notice("项目已打开。")
+        self.notice(f"已恢复 {self.area_picker.currentText()} · {self.selection or '暂无选中颗粒'}"
+                    if self._review_scope_ids is not None else "项目已打开。")
 
     def open_example(self):
         example = MainWindow()
@@ -759,6 +765,7 @@ class MainWindow(
         # project. Keep the same widgets and signal connections on later loads.
         if self.sidebar.count() == 1:
             self.sidebar.addWidget(self._build_right())
+            self._build_area_controls()
         self.update_timer.stop()
         self._last_result = None
         self.analysis = None
@@ -773,6 +780,7 @@ class MainWindow(
         self._display = prepared.display
         self.photo = photo
         self.project = project
+        self._review_scope_ids = None
         self._track_project(path)
         self.selection = None
         self.history.clear()
@@ -781,9 +789,11 @@ class MainWindow(
         self.canvas.set_image(self._display, preview=prepared.preview)
         self._sync_project()
         self.set_mode("select")
-        self._refresh_annotations(prepared=prepared.paths)
+        self._refresh_annotations(prepared=prepared.paths, resume=True)
         self.update_timer.stop()
         self.recalculate()
+        if self._review_scope_ids is not None:
+            self._locate_area()
 
     @staticmethod
     def _file_stamp(path):
@@ -895,7 +905,7 @@ class MainWindow(
             self.dirty = True
             self._title()
 
-    def _refresh_annotations(self, *, prepared=None):
+    def _refresh_annotations(self, *, prepared=None, resume=False):
         self._last_result = None
         p = self.project
         self._show_segment_settings()
@@ -911,6 +921,7 @@ class MainWindow(
             )
             if self.selection not in {g.id for g in p.grains}:
                 self.selection = None
+            self._sync_area_scope(resume=resume)
             self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
             self.update_timer.start()
         self._sync_history_controls()
@@ -918,6 +929,9 @@ class MainWindow(
 
     def _accept_polygon(self, mode, points):
         if not self.project:
+            return
+        if mode in ("area_box", "area_polygon"):
+            self._accept_area(points)
             return
         if mode == "review_cut":
             self._apply_review_cut(points)
@@ -932,6 +946,9 @@ class MainWindow(
             polygon = Polygon(points)
         except ValueError as error:
             self.fail("轮廓无效", error)
+            return
+        if mode == "grain" and not self._polygon_in_area(polygon):
+            self.notice("新轮廓的中心在本组之外，尚未添加。请切回「全图」后补画，或在本组内重新描边。")
             return
         self._record_revision("圈定有效分析区" if mode == "roi" else "描绘颗粒")
         if mode == "roi":
@@ -1078,6 +1095,9 @@ class MainWindow(
         polarity.addItems(["亮颗粒", "暗颗粒"])
         minimum = QSpinBox(minimum=1, maximum=1000000, value=50)
         keep_pending = QCheckBox("保留现有待复核候选", checked=True)
+        if self._review_scope_ids is not None:
+            keep_pending.setEnabled(False)
+            form.addRow(QLabel("当前只追加中心在本组内的候选。替换全图候选请先切回「全图」。", wordWrap=True))
         duplicate_cutoff = QSpinBox(minimum=50, maximum=100, value=90, suffix="%")
         duplicate_cutoff.setToolTip("新轮廓被单个已保留轮廓覆盖达此比例时，视为重复。")
         form.addRow("灰度阈值", threshold)
@@ -1100,6 +1120,9 @@ class MainWindow(
     def _apply_review_candidates(self, candidates, keep_pending, duplicate_coverage):
         from .review_candidates import plan_candidates
 
+        if self._review_scope_ids is not None:
+            candidates = [p for p in candidates if self._polygon_in_area(p)]
+            keep_pending = True
         if not candidates:
             self.notice("未找到满足条件的候选。")
             return
@@ -1129,7 +1152,13 @@ class MainWindow(
             if grain.id == self.selection and not grain.confirmed:
                 self._record_revision(f"确认 {grain.id}")
                 self.project.grains[i] = replace(grain, confirmed=True)
-                self._refresh_annotations()
+                if self._review_scope_ids is not None:
+                    # Confirmation cannot change geometry, membership, palette or scale.
+                    self.canvas.confirm_grain(grain.id)
+                    self._sync_area_scope(self._area_groups)
+                    self.update_timer.start()
+                else:
+                    self._refresh_annotations()
                 self.notice(f"{grain.id} 已确认。")
                 return
 
@@ -1197,6 +1226,8 @@ class MainWindow(
 
     def _select(self, grain_id):
         if grain_id:
+            if self._review_scope_ids is not None and grain_id not in self._review_scope_ids:
+                self._switch_area(next((k for k, group in self._area_groups.items() if grain_id in group), None))
             self._show_annotations()
             self.inspector.verticalScrollBar().setValue(0)
         self.selection = grain_id
@@ -1205,6 +1236,8 @@ class MainWindow(
         self._refresh_details()
 
     def _toggle_grain(self, grain_id):
+        if self._review_scope_ids is not None and grain_id not in self._review_scope_ids:
+            return
         selected = set(self._selected_review_ids())
         if self.selection:
             selected.add(self.selection)
@@ -1248,6 +1281,7 @@ class MainWindow(
 
     def _refresh_details(self):
         grain = self._review_grain()
+        self._remember_area_position()
         selected = set(self._selected_review_ids()) if grain else set()
         multiple = len(selected) > 1
         self.confirm_btn.setText("确认所选" if multiple else "确认颗粒")
@@ -1259,7 +1293,8 @@ class MainWindow(
         self.confirm_btn.setEnabled(bool(grain and not grain.confirmed))
         for widget in (self.delete_btn, self.review_button, self.redraw_btn, self.split_btn, self.focus_btn, self.category_btn):
             widget.setEnabled(grain is not None)
-        self.merge_btn.setEnabled(bool(grain and len(self.project.grains) > 1))
+        scope = self._review_scope_ids
+        self.merge_btn.setEnabled(bool(grain and len(self.project.grains if scope is None else scope) > 1))
         self.rule_btn.setEnabled(bool(grain and not multiple))
         self._sync_review_marks()
         if multiple:

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QDialog, QListWidget
 
 from .core import Calibration, Grain, Polygon
 from .project import ResultOptions
+from .review_areas import ReviewAreas
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class _Snapshot:
     selected: str | None
     options: ResultOptions
     segmentation: dict
+    review_areas: ReviewAreas
 
 
 @dataclass(frozen=True)
@@ -30,11 +32,12 @@ class ReviewHistoryMixin:
     def _snapshot(self):
         p = self.project
         return _Snapshot(p.roi, tuple(p.grains), p.calibration, p.calibration_line, p.next_id, self.selection,
-                         p.options, p.segmentation)
+                         p.options, p.segmentation, p.review_areas)
 
-    def _record_revision(self, title="修改轮廓或分析设置"):
-        self._last_result = None
-        self._update_result_state()
+    def _record_revision(self, title="修改轮廓或分析设置", *, analysis_changed=True):
+        if analysis_changed:
+            self._last_result = None
+            self._update_result_state()
         self.history.append(_Revision(title, self._snapshot()))
         del self.history[:-40]
         self.redo_history.clear()
@@ -48,6 +51,7 @@ class ReviewHistoryMixin:
         p.calibration, p.calibration_line, p.next_id = state.calibration, state.calibration_line, state.next_id
         self.selection = state.selected
         p.options, p.segmentation = state.options, state.segmentation
+        p.review_areas = state.review_areas
 
     def _sync_history_controls(self):
         self.undo_btn.setEnabled(bool(self.history))
@@ -58,6 +62,7 @@ class ReviewHistoryMixin:
     def _move_history(self, source, target, count, verb):
         if not self.project or not 1 <= count <= len(source):
             return
+        areas = self.project.review_areas
         for _ in range(count):
             revision = source.pop()
             target.append(_Revision(revision.title, self._snapshot()))
@@ -66,6 +71,11 @@ class ReviewHistoryMixin:
         self._title()
         self.set_mode("select")
         self._refresh_annotations()
+        if areas.active != self.project.review_areas.active or areas.regions != self.project.review_areas.regions:
+            self._reset_filters()
+            self.update_timer.stop()
+            self.recalculate()
+            self._locate_area()
         self.notice(f"已{verb} {count} 步操作。")
 
     def undo(self):

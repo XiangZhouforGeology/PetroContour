@@ -36,6 +36,12 @@ LESSONS = {
          "沿线细分时在两侧各点一次。若晶界不清，用“规则细分”设置宽长比、方向和分段数。网格是试分假设，请逐颗复核。",
          "先选主颗粒，按 Shift 点选其他颗粒，再点“合并所选”。保留间隙可合并分离片段。重算使用修订后的边界。"),
         "合并沿用主颗粒类别。间隙不计面积，片段间距影响等效轴长。修改后可按 Ctrl+Z 撤销。"),
+    "areas": (
+        "分区复核", "放大后，怎样知道哪一块还没看完？", ("划分区域", "逐区检查"),
+        ("分割后按 B 拖框，或从「管理」沿多边形圈出一组。按整颗外接框中心归组，重叠时归先画的区。",
+         "「下一颗」跳过已确认颗粒。「确认并继续」只确认当前一颗。点「定位本区」看周围，白框表示当前视野。",
+         "「下一块」跳过已全部确认的区，最后检查未分区颗粒。点「全图」看进度，点区号返回。Ctrl+S 保存位置。"),
+        "复核区只限制点选和复核列表，不影响分析区和 CSD。跨区合并请切回全图。移除分区会保留所有颗粒。"),
     "scope": (
         "分类与 CSD", "只计算一种矿物，分母会变吗？", ("全部类别", "只选斜长石"),
         ("复核后选中相应颗粒，点“设置类别”指定斜长石。先检查原图，再决定是否确认颗粒。",
@@ -123,6 +129,21 @@ class ExampleDiagram(QWidget):
             else:
                 text(280, 57, "长轴  200 px    短轴  100 px")
                 text(280, 90, "截面宽长比    0.50", sky)
+        elif key == "areas":
+            for n, x in enumerate((24, 226)):
+                color = "#54e5bf" if after and not n else amber if after else sky
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(color), 2))
+                p.drawRect(x, 36, 182, 92)
+                text(x, 25, f"0{n+1}   " + (("已确认 3/3" if not n else "待核  2/3") if after else "复核区"), color)
+                for i in range(3):
+                    grain(x+36+i*52, 81, 20, 22+i*4, "#344861", color if not n or not i else sky)
+            grain(457, 81, 20, 32, "#344861", sky)
+            text(431, 25, "未分区")
+            if after:
+                p.setPen(QPen(QColor(white), 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(288, 49, 51, 64)
         elif key == "review":
             left, right = QPainterPath(), QPainterPath()
             left.addEllipse(QRectF(117, 25, 156, 94))

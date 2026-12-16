@@ -119,6 +119,13 @@ QPushButton#zoom { min-height: 24px; padding: 4px 1px; border-color: $border; }
 QLabel#zoomValue { color: $muted; font-size: 11px; }
 QPushButton#pan { min-height: 24px; padding: 4px 2px; }
 QPushButton#pan:checked { color: $accent; background: $soft; border-color: $accent; }
+QFrame#areaBar { background: $panel; border-top: 1px solid $border; border-bottom: 1px solid $border; }
+QFrame#areaBar QPushButton, QFrame#areaBar QComboBox { min-height: 21px; padding: 3px 6px; font-size: 12px; }
+QFrame#areaBar QPushButton::menu-indicator { width: 0; }
+QFrame#areaBar QPushButton:checked { color: $on_action; background: $action; border-color: $action; }
+QProgressBar#areaProgress { min-height: 21px; max-height: 23px; text-align: center; font-size: 12px;
+                          color: $ink; border: 1px solid $border; background: $field; border-radius: 5px; }
+QProgressBar#areaProgress::chunk { background: $hover; border-radius: 4px; }
 QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit {
   background: $field; color: $ink; selection-background-color: $action; selection-color: $on_action;
   border: 1px solid $edge; border-radius: 5px; padding: 5px 8px; min-height: 21px; }

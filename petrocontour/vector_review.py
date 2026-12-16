@@ -150,6 +150,8 @@ class VectorReviewMixin:
             self._refresh_annotations()
             self.update_timer.stop()
             self.recalculate()
+            if self._review_scope_ids is not None and not self._review_scope_ids.issuperset(added):
+                self._switch_area(None)
             self._select(added[0])
             self._select_review_row(added[0], added)
             self.canvas.set_selected(added[0], added)

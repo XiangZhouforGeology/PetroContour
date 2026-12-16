@@ -118,14 +118,16 @@ class ReviewEditMixin:
         if grain is None:
             return
         bounds = _bounds(grain.polygon)
+        scope = getattr(self, "_review_scope_ids", None)
         selected = set(self._selected_review_ids()) - {grain.id}
         partners = [g for g in self.project.grains if g.id in selected]
         ordered = sorted(
-            ((_distance(bounds, g.polygon), g) for g in self.project.grains if g.id != grain.id),
+            ((_distance(bounds, g.polygon), g) for g in self.project.grains
+             if g.id != grain.id and (scope is None or g.id in scope)),
             key=lambda pair: (pair[0], pair[1].id),
         )
         if not ordered:
-            self.notice("当前项目中没有可合并的其他颗粒。")
+            self.notice("当前复核范围中没有可合并的其他颗粒。跨区合并请先切回全图。")
             return
         dialog, form = self._form(f"合并颗粒 {grain.id}")
         targets = QComboBox()
@@ -152,6 +154,10 @@ class ReviewEditMixin:
         from .review_geometry import merge_grains
 
         selected = {grain.id, *(g.id for g in partners)}
+        scope = getattr(self, "_review_scope_ids", None)
+        if scope is not None and not selected.issubset(scope):
+            self.notice("跨区合并请先切回全图。")
+            return
         try:
             polygon = merge_grains(
                 (g.polygon for g in (grain, *partners)), self.photo.width, self.photo.height,

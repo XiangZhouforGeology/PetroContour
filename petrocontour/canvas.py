@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 from typing import TYPE_CHECKING
@@ -200,12 +200,16 @@ class AnnotationCanvas(QWidget):
     image_file_dropped = Signal(str)
     drawing_cancelled = Signal()
 
-    _POLYGON_MODES = {"roi", "grain", "review_hole", "redraw"}
-    _MODES = {"select", "pan", "calibrate", "review_cut", *_POLYGON_MODES}
+    area_requested = Signal(int)
+    mode_changed = Signal(str)
+    _POLYGON_MODES = {"roi", "grain", "review_hole", "redraw", "area_polygon"}
+    _MODES = {"select", "pan", "calibrate", "review_cut", "area_box", *_POLYGON_MODES}
     _HINTS = {
         "pan": "拖动平移 · 滚轮缩放",
         "grain": "点击添加顶点 · 双击 / Enter 闭合 · Esc 取消",
         "roi": "沿有效分析区域描边 · 双击 / Enter 闭合",
+        "area_box": "拖出复核区 · Esc 取消",
+        "area_polygon": "沿复核区点选 · 双击 / Enter 闭合 · Esc 取消",
         "calibrate": "依次点击标尺两端",
         "review_cut": "依次点击分割线两端",
         "review_hole": "沿孔洞描边 · 双击 / Enter 闭合",
@@ -238,6 +242,15 @@ class AnnotationCanvas(QWidget):
         self._roi = QPainterPath()
         self._calibration: tuple[Point, Point] | None = None
         self._grains: dict[object, _Grain] = {}
+        self._scope = None
+        self._area_return = None
+        self._areas = ()
+        self._area_labels = []
+        self._area_drag = None
+        self._locator = None
+        self._locator_box = QRectF()
+        self.show_locator = True
+        self.show_review_marks = True
         self._overview = None
         self._selected: object = None
         self._highlighted = set()
@@ -258,6 +271,9 @@ class AnnotationCanvas(QWidget):
     def set_image(self, image: QImage | Image.Image | None, *, preview=None) -> None:
         """Set an already oriented image, or clear the canvas with None."""
         self.cancel_drawing()
+        self._area_return = None
+        self.set_review_areas((), None, None)
+        self._locator = None
         self.set_annotations(None, ())
         self._image = image
         self._preview = None
@@ -339,12 +355,51 @@ class AnnotationCanvas(QWidget):
         self._edit = None
         self.update()
 
+    def grain_centers(self):
+        # Use the whole outline, including disconnected parts, before any ROI clipping.
+        return {key: _xy(g.path.boundingRect().center()) for key, g in self._grains.items()}
+
+    def confirm_grain(self, identifier):
+        """Only the stroke and the review marker change. The low-resolution fill stays valid."""
+        self._grains[identifier] = replace(self._grains[identifier], confirmed=True)
+        if self._scope is not None and identifier in self._scope:
+            self._scope[identifier] = self._grains[identifier]
+        self.update()
+
+    def set_review_areas(self, areas, active, identifiers):
+        self._areas = [(key, _path(points), done, total) for key, points, done, total in areas]
+        self._active_area = active
+        self._area_labels.clear()
+        if self._scope is not None or identifiers is not None:
+            self._overview = None
+        self._scope = None if identifiers is None else {
+            key: self._grains[key] for key in identifiers if key in self._grains}
+        self.update()
+
+    def _visible_grains(self):
+        return self._grains if self._scope is None or self._mode in ("area_box", "area_polygon") else self._scope
+
+    def begin_area(self, mode, *, redraw=False):
+        self.cancel_drawing()
+        self.set_mode(mode)
+        if self._scope is not None and not redraw and self._area_return is None:
+            self._area_return = self.view_position()
+            self.fit_image()
+        self.setFocus()
+
     def set_mode(self, mode: str) -> None:
         if mode not in self._MODES:
             raise ValueError(f"Unknown canvas mode: {mode}")
         if self._mode != mode:
             self.cancel_drawing()
+            if self._mode in ("area_box", "area_polygon") or mode in ("area_box", "area_polygon"):
+                if self._scope is not None:
+                    self._overview = None
+                if self._area_return:
+                    self.center_on(self._area_return.center, self._area_return.zoom)
+                    self._area_return = None
             self._mode = mode
+            self.mode_changed.emit(mode)
         self._refresh_cursor()
         self.update()
 
@@ -388,6 +443,7 @@ class AnnotationCanvas(QWidget):
 
     def cancel_drawing(self) -> None:
         self._draft.clear()
+        self._area_drag = None
         self._edit = None
         self.update()
 
@@ -619,6 +675,102 @@ class AnnotationCanvas(QWidget):
         for index, point in enumerate(vertices):
             self._draw_point(painter, point, color, 4 if index == 0 else 3)
 
+    def _paint_areas(self, painter, transform):
+        self._area_labels.clear()
+        if not self._areas:
+            return
+        painter.save()
+        for key, path, done, total in self._areas:
+            active = key == self._active_area
+            if self._active_area and not active and self._mode not in {"area_box", "area_polygon"}:
+                continue
+            edge = transform.map(path)
+            color = QColor("#54e5bf" if total and done == total else "#91c9ff" if total else "#a6b3c2")
+            if active:
+                color = _AMBER
+            painter.setPen(self._outline(QColor(13, 25, 44, 180), 3.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(edge)
+            painter.setPen(self._outline(color, 2 if active else 1.6, not active and done < total))
+            painter.drawPath(edge)
+            if self._active_area is not None and self._mode not in ("area_box", "area_polygon"):
+                continue
+            box = edge.boundingRect()
+            if box.width() < 26 or box.height() < 15:
+                continue
+            label = f"{key:02d}"
+            if total and done == total:
+                label += "  ✓"
+            elif box.width() >= 100:
+                label += f"  {done}/{total}" if total else "  空"
+            pos = box.topLeft() - QPointF(0, 25) if box.top() >= 26 else box.topLeft()
+            if pos.y() < 0:
+                continue
+            self._chip(painter, pos, label, color, QColor("#142333"))
+            width = painter.fontMetrics().horizontalAdvance(label) + 16
+            if total and done:
+                painter.fillRect(QRectF(pos.x()+3, pos.y()+21, max(2, (width-6)*done/total), 3), QColor("#54e5bf"))
+            self._area_labels.append((key, QRectF(pos.x(), pos.y(), width, 24)))
+        painter.restore()
+
+    def _paint_review_marks(self, painter, grains, selected, visible):
+        if self._scope is None or self._mode not in ("select", "pan"):
+            return
+        painter.save()
+        if self.show_review_marks:
+            painter.setBrush(QColor("#113340"))
+            painter.setPen(self._outline(QColor("#71efd8"), 1.7))
+            for g in grains.values():
+                if not g.confirmed or (not self._show_unselected and g is not selected):
+                    continue
+                bounds = g.path.boundingRect()
+                if min(bounds.width(), bounds.height()) * self._zoom < 17 or not visible.contains(bounds.center()):
+                    continue
+                pos = self._to_view(_xy(bounds.center()))
+                painter.drawEllipse(pos, 6, 6)
+                painter.drawPolyline(QPolygonF([pos+QPointF(-3, 0), pos+QPointF(-1, 2), pos+QPointF(3, -2)]))
+        if selected:
+            bounds = selected.path.boundingRect()
+            if max(bounds.width(), bounds.height()) * self._zoom < 25:
+                pos = self._to_view(_xy(bounds.center()))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for color, width in ((QColor("#142333"), 4), (_WHITE, 2)):
+                    painter.setPen(self._outline(color, width))
+                    painter.drawEllipse(pos, 15, 15)
+        painter.restore()
+
+    def _paint_locator(self, painter, visible):
+        self._locator_box = QRectF()
+        if (not self._areas or self._active_area is None or not self.show_locator or
+                self._zoom <= self._fit_zoom() * 1.08 or self._mode not in ("select", "pan")):
+            return
+        if self._locator is None:
+            source = self._preview if self._preview is not None else self._image
+            self._locator = source.scaled(112, 80, Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.SmoothTransformation)
+        w, h = self._locator.width(), self._locator.height()
+        box = QRectF(self.width() - w - 12, 12, w, h)
+        self._locator_box = box.adjusted(-12, -12, 12, 12)
+        if self._hover is not None and self._locator_box.contains(self._to_view(self._hover)):
+            return
+        painter.save()
+        painter.fillRect(box.adjusted(-3, -3, 3, 3), QColor("#142333"))
+        painter.drawImage(box, self._locator)
+        painter.fillRect(box, QColor(5, 16, 35, 108))
+        t = QTransform.fromTranslate(box.x(), box.y())
+        t.scale(w / self._image_rect.width(), h / self._image_rect.height())
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for key, path, done, total in self._areas:
+            painter.setPen(self._outline(_AMBER if key == self._active_area else _BLUE, 1))
+            painter.drawPath(t.map(path))
+        painter.setPen(self._outline(_WHITE, 1.5))
+        frame = t.mapRect(visible.intersected(self._image_rect))
+        if not frame.isEmpty():
+            painter.drawRect(frame.adjusted(-1, -1, 1, 1))
+        if self._selected in self._grains:
+            self._draw_point(painter, t.map(self._grains[self._selected].path.boundingRect().center()), _AMBER, 3)
+        painter.restore()
+
     def _paint_empty(self, painter: QPainter) -> None:
         mid = self._viewport_center()
         emblem = QRectF(mid.x() - 28, mid.y() - 87, 56, 56)
@@ -685,16 +837,22 @@ class AnnotationCanvas(QWidget):
             painter.setPen(self._outline(_AMBER, 2, True))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(self._roi)
-        selected = self._grains.get(self._selected)
+        grains = self._visible_grains()
+        selected = grains.get(self._selected)
+        if self._areas and self._active_area and self._mode not in ("area_box", "area_polygon"):
+            outside = QPainterPath()
+            outside.addRect(self._image_rect)
+            outside.addPath(next(path for k, path, _, _ in self._areas if k == self._active_area))
+            painter.fillPath(outside, QColor(9, 17, 32, 102))
         # Dense dashed borders dominate frame time during wheel and pan
         # events. Use the very same paths with a simple pen until idle.
         moving = self._motion.isActive()
         overview = (self._layer == "overlay" and self._show_unselected and self._show_fills
-                    and self._edit is None and len(self._grains) > 500 and self._zoom < (0.65 if moving else 0.5))
+                    and self._edit is None and len(grains) > 500 and self._zoom < (0.65 if moving else 0.5))
         if overview and self._overview is None and self._colors:
             # A geometry or palette change invalidates the old preview.
             size = int(self._image_rect.width()), int(self._image_rect.height())
-            self._overview = _overview(self._grains, size, self._colors)
+            self._overview = _overview(grains, size, self._colors)
         if (overview and self._overview is not None and
                 (moving or self._zoom * self._image_rect.width() <= self._overview.width() * 1.25)):
             painter.drawImage(self._image_rect, self._overview)
@@ -703,7 +861,7 @@ class AnnotationCanvas(QWidget):
                 painter.save()
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-            for grain in self._grains.values():
+            for grain in grains.values():
                 if grain is not selected and visible.intersects(grain.path.boundingRect()):
                     if moving:
                         tint = self._colors.get(grain.identifier, _BLUE)
@@ -718,7 +876,7 @@ class AnnotationCanvas(QWidget):
             if moving:
                 painter.restore()
         for key in self._highlighted:
-            grain = self._grains.get(key)
+            grain = grains.get(key)
             if grain is not None and visible.intersects(grain.path.boundingRect()):
                 painter.setPen(self._outline(_AMBER, 2.6))
                 painter.setBrush(_rgba(_AMBER, 72))
@@ -727,12 +885,21 @@ class AnnotationCanvas(QWidget):
             self._paint_grain(painter, selected, True)
         painter.restore()
 
+        self._paint_areas(painter, transform)
+        if not moving:
+            self._paint_review_marks(painter, grains, selected, visible)
         if self._show_labels and not moving:
             self._paint_labels(painter, visible)
         if selected is not None and self._mode == "select":
             self._paint_handles(painter, selected, visible)
         if self._show_calibration and self._calibration is not None:
             self._line(painter, self._calibration)
+        self._paint_locator(painter, visible)
+        if self._area_drag:
+            start, end = self._area_drag
+            painter.setPen(self._outline(_AMBER, 2, True))
+            painter.setBrush(_rgba(_AMBER, 42))
+            painter.drawRect(QRectF(self._to_view(start), self._to_view(end)).normalized())
         if self._draft:
             self._paint_draft(painter)
         hint = self._HINTS.get(self._mode)
@@ -770,7 +937,7 @@ class AnnotationCanvas(QWidget):
                 self._draw_point(painter, point, _WHITE, 3.8 if len(points) < 50 else 2.3)
 
     def _paint_labels(self, painter: QPainter, visible: QRectF) -> None:
-        for grain in self._grains.values():
+        for grain in self._visible_grains().values():
             if not self._show_unselected and grain.identifier != self._selected:
                 continue
             bounds = grain.path.boundingRect()
@@ -898,7 +1065,7 @@ class AnnotationCanvas(QWidget):
             return None
         return next(
             (
-                grain.identifier for grain in reversed(self._grains.values())
+                grain.identifier for grain in reversed(self._visible_grains().values())
                 if (self._show_unselected or grain.identifier == self._selected)
                 and grain.path.contains(scene)
             ),
@@ -922,6 +1089,11 @@ class AnnotationCanvas(QWidget):
         self.update()
         return True
 
+    def _area_point(self, view):
+        scene = self._to_scene(view)
+        return (max(0., min(self._image_rect.width(), scene.x())),
+                max(0., min(self._image_rect.height(), scene.y())))
+
     def mousePressEvent(self, event) -> None:
         view = event.position()
         button = event.button()
@@ -940,6 +1112,10 @@ class AnnotationCanvas(QWidget):
             return
         if self._layer == "original":
             return
+        if button == Qt.MouseButton.RightButton and self._mode == "area_box":
+            self.cancel_drawing()
+            self.drawing_cancelled.emit()
+            return
         if button == Qt.MouseButton.RightButton and self._draft:
             self._draft.pop()
             self.update()
@@ -950,7 +1126,16 @@ class AnnotationCanvas(QWidget):
         if button != Qt.MouseButton.LeftButton:
             return
         scene = self._to_scene(view)
-        if self._mode == "select":
+        if self._mode == "area_box":
+            point = self._area_point(view)
+            self._area_drag = (point, point)
+            self.update()
+        elif self._mode == "select":
+            if not event.modifiers():
+                for key, box in reversed(self._area_labels):
+                    if box.contains(view):
+                        self.area_requested.emit(key)
+                        return
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 hit = self._find_grain(scene)
                 if hit is not None:
@@ -997,8 +1182,15 @@ class AnnotationCanvas(QWidget):
             if len(self._grains) > 500:
                 self._motion.start()
         scene = self._to_scene(view)
+        previous = self._hover
         self._hover = _xy(scene) if self._image_rect.contains(scene) else None
         self.cursor_changed.emit(self._hover)
+        if self._area_drag:
+            self._area_drag = self._area_drag[0], self._area_point(view)
+        if self._area_drag or (not self._locator_box.isEmpty() and (
+                (previous is not None and self._locator_box.contains(self._to_view(previous))) !=
+                (self._hover is not None and self._locator_box.contains(view)))):
+            self.update()
         if self._edit is not None:
             _, vertex, points, _ = self._edit
             points[vertex] = (
@@ -1022,6 +1214,16 @@ class AnnotationCanvas(QWidget):
         }:
             self._pan_start = None
             self._refresh_cursor(event.position())
+        if self._area_drag and event.button() == Qt.MouseButton.LeftButton:
+            x, y = self._area_drag[0]
+            u, v = self._area_point(event.position())
+            self._area_drag = None
+            self.update()
+            if min(abs(x-u), abs(y-v)) * self._zoom >= 4:
+                self.polygon_drawn.emit("area_box", ((x, y), (u, y), (u, v), (x, v)))
+            else:
+                self.edit_hint.emit("复核框太小。请拖动鼠标框住一组颗粒，或按 Esc 取消。")
+            return
         if self._edit is not None and event.button() == Qt.MouseButton.LeftButton:
             identifier, _, points, n = self._edit
             self._edit = None
@@ -1072,7 +1274,7 @@ class AnnotationCanvas(QWidget):
         elif key == Qt.Key.Key_Backspace and self._draft:
             self._draft.pop()
             self.update()
-        elif key == Qt.Key.Key_Delete and self._selected is not None:
+        elif key == Qt.Key.Key_Delete and self._selected is not None and self._mode not in ("area_box", "area_polygon"):
             self.deletion_requested.emit(self._selected)
         else:
             super().keyPressEvent(event)
@@ -1102,7 +1304,7 @@ class AnnotationCanvas(QWidget):
         self._hover = None
         self._refresh_cursor()
         self.cursor_changed.emit(None)
-        if self._draft:
+        if self._draft or not self._locator_box.isEmpty():
             self.update()
         super().leaveEvent(event)
 

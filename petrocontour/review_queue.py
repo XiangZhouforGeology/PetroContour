@@ -175,9 +175,13 @@ class ReviewQueueMixin:
 
     def _review_measurements(self):
         measurements = self.analysis.measurements if self.analysis else ()
+        scope = getattr(self, "_review_scope_ids", None)
         if getattr(self, "_measured", None) and self._measured is not self.analysis:
             measurements = [self._review_cache.pending_row(actual) if entry.status == "pending" else entry
-                            for entry, actual in zip(measurements, self._measured.measurements)]
+                            for entry, actual in zip(measurements, self._measured.measurements)
+                            if scope is None or entry.grain_id in scope]
+        elif scope is not None:
+            measurements = [m for m in measurements if m.grain_id in scope]
         status = self.review_status.currentData()
         query = self.review_search.text().strip().casefold()
         flag_action = getattr(self, "review_flag_filter", None)
@@ -263,7 +267,10 @@ class ReviewQueueMixin:
 
     def _selected_review_ids(self):
         table = self.grain_table
-        return [index.data() for index in table.selectionModel().selectedRows()]
+        selected = [index.data() for index in table.selectionModel().selectedRows()]
+        # Edits can change membership before the deferred table redraw runs.
+        scope = getattr(self, "_review_scope_ids", None)
+        return selected if scope is None else [key for key in selected if key in scope]
 
     def _pending_neighbour(self, anchor, direction):
         row = self._review_rows_by_id.get(anchor)
@@ -279,11 +286,21 @@ class ReviewQueueMixin:
         self.review_select_visible.setEnabled(bool(self._review_rows_by_id))
         self.review_batch_confirm.setEnabled(any(grain_id in selected for grain_id in self._review_pending_ids))
         self.review_batch_delete.setEnabled(bool(selected))
+        if getattr(self, "_review_scope_ids", None) is not None:
+            hidden = not self._review_pending_ids and bool(self._area_pending[self.project.review_areas.active])
+            self.area_pending.setText("解除筛选" if hidden else "下一颗")
+            self.area_pending.setToolTip("清除筛选并定位组内待复核颗粒" if hidden else "循环定位组内可见的待复核颗粒")
+            self.area_pending.setEnabled(hidden or bool(self._review_pending_ids))
+            self.area_confirm.setEnabled(grain_id in self._review_pending_ids and len(selected) == 1)
+            self.area_select.setEnabled(bool(self._review_rows_by_id))
         grains = self.project.grains if self.project else ()
         self.review_requeue.setEnabled(any(grain.id in selected and grain.confirmed for grain in grains))
 
     def _sync_review_progress(self):
         grains = self.project.grains if self.project else ()
+        scope = getattr(self, "_review_scope_ids", None)
+        if scope is not None:
+            grains = [g for g in grains if g.id in scope]
         confirmed = sum(grain.confirmed for grain in grains)
         total = len(grains)
         self.review_progress.setRange(0, max(1, total))
@@ -305,6 +322,8 @@ class ReviewQueueMixin:
             self._select_pending_row(grain_id)
 
     def _confirm_and_advance(self):
+        if getattr(self, "_review_scope_ids", None) is not None and not self.area_nav.isEnabled():
+            return
         current = self.selection
         if current not in self._review_pending_ids or not self.project:
             return

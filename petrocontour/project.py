@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements, write_summary
 from .outline_export import write_contours
+from .review_areas import ReviewAreas
 
 
 class ProjectError(ValueError):
@@ -66,6 +67,7 @@ class Project:
     next_id: int = 1
     options: ResultOptions = field(default_factory=ResultOptions)
     segmentation: dict = field(default_factory=dict)
+    review_areas: ReviewAreas = field(default_factory=ReviewAreas)
 
     def __post_init__(self):
         # Match load_project even when Windows supplied an 8.3 alias or the caller changes cwd.
@@ -145,6 +147,8 @@ def save_project(path: Path, project: Project, *, destination_dir=None, create_o
         ),
         "next_id": project.next_id,
     }
+    if project.review_areas.regions:
+        record["review_areas"] = asdict(project.review_areas)
     temporary = None
     try:
         with NamedTemporaryFile(
@@ -293,6 +297,7 @@ def load_project(path: Path) -> Project:
             notes=str(record.get("notes", "")), roi=_polygon(record.get("roi")),
             options=ResultOptions(**record.get("options", {"confirmed_only": True})),
             segmentation=record.get("segmentation", {}),
+            review_areas=ReviewAreas.from_record(record.get("review_areas", {}), oriented_size),
         )
         identifiers = {grain.id for grain in grains}
         if len(identifiers) != len(grains):

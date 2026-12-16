@@ -6,6 +6,8 @@ PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量�
 
 点各步骤旁的 **看示例** 或按 **F1**，对照标定、取样、细分和重算前后的图解。日常工作可直接拖入原图，软件在旁边建立同名 `.pcproj`。再次打开该原图，会继续上次保存的工程。
 
+大图可[分区复核](docs/PARTICLE-REVIEW.md)。分割后按 **B** 拖框，点 **确认并继续** 逐颗检查。点 **全图** 看各区进度，或点 **下一块** 跳到还有待复核颗粒的区域。**Ctrl+S** 保存各区位置和修订记录。分区不改变有效分析面积或 CSD 范围。
+
 [下载 Windows x64 安装包](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) · [安装与签名说明](docs/WINDOWS.md) · [测试与复核](docs/VALIDATION.md)
 
 导图前可预选矿物和观测方式。点 **多选** 同时选择多种矿物或元素，点列表行末 **ⓘ** 查看[镜下特征与多矿物取样说明](docs/MINERALS.md)。新建工程会带入预选值，已有工程沿用保存的记录。
