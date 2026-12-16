@@ -110,7 +110,10 @@ def _exercise(sources, mode, rounds, log):
     def cycle():
         step("segment", w._automatic)
         assert w._last_result is not None
-        grains = w.project.grains
+        # Undo replaces the project's list. Keep an immutable pre-edit
+        # snapshot alongside the corresponding measurements for the digest.
+        grains = tuple(w.project.grains)
+        initial = w._measured
         assert (len(grains), w._measured.summary.target_area) == {
             "P02": (3171, 842013), "PL29": (19624, 3786057),
         }[name]
@@ -130,12 +133,18 @@ def _exercise(sources, mode, rounds, log):
         review(len(grains) // 2, repeat)
         if not repeat:
             review(len(grains) // 3, False)
+            assert tuple(w.project.grains) == grains and w._measured == initial
         step("reset", w.canvas.fit_image)
         if n == 1:
             digest = sha256()
             for grain in grains:
                 digest.update(repr(grain).encode())
-            record("digest", contours=digest.hexdigest(), measurements=sha256(repr(w._measured.measurements).encode()).hexdigest())
+            assert digest.hexdigest() == {
+                "P02": "3d0416bb8fc071674ac5d6191422f11a96b75a501d3489f7f075b2e3174dc52a",
+                "PL29": "5527b9632e47557646ce3c8412297d72f49c735130de584ec13500f6aafc3d21",
+            }[name]
+            record("digest", contours=digest.hexdigest(),
+                   measurements=sha256(repr(initial.measurements).encode()).hexdigest())
         record("reviewed", widgets=len(app.allWidgets()), grains=len(grains))
         return refs
 

@@ -45,11 +45,32 @@ def test_large_project_json_preserves_fractional_points_and_shared_values(tmp_pa
     save_project(path, research_project)
     record = json.loads(path.read_text(encoding="utf-8"))
     assert len(record["grains"]) == 502 and record["notes"] == research_project.notes
+    assert load_project(path) == research_project
     # Also read external writers' whitespace, BOM and key order.
     path.write_text(json.dumps(record, sort_keys=True, indent=2), encoding="utf-8-sig")
     restored = load_project(path)
     assert restored == research_project
     assert restored.grains[-1].polygon.points[0][0] is restored.grains[-2].polygon.points[0][0]
+
+
+def test_compact_array_and_standard_layouts_agree(tmp_path, research_project):
+    path = tmp_path / "兼容工程.pcproj"
+    research_project.notes = "a" * 65536
+    save_project(path, research_project)
+    text = path.read_text(encoding="utf-8")
+    assert load_project(path) == research_project
+    record = json.loads(text)
+    record["extra"] = []
+    path.write_text(json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8")
+    assert load_project(path) == research_project
+    research_project.segmentation = {"source": "test", "grains": [{"id": "metadata"}]}
+    save_project(path, research_project)
+    assert load_project(path) == research_project
+    for bad in (text[:-3] + ",]}\n", text[:-3] + "]}junk\n", text.replace('},{"id":', '}{"id":')):
+        assert text != bad
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(ProjectError):
+            load_project(path)
 
 
 def test_interrupted_particle_encoding_preserves_previous_project(tmp_path, research_project, monkeypatch):

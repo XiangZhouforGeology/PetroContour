@@ -193,6 +193,46 @@ def _polygon(record, *, multipart=False):
                    tuple(_polygon(part) for part in extra))
 
 
+def _decode_grain(item, version):
+    polygon = _polygon(item["polygon"], multipart=version >= 3)
+    confirmed = item.get("confirmed", True)
+    if polygon is None or type(confirmed) is not bool:
+        raise ProjectError("项目中有无效的颗粒记录。")
+    return Grain(item["id"], polygon, confirmed, review_flagged=item.get("review_flagged", False),
+                 review_note=item.get("review_note", ""), category=item.get("category", "未分类"))
+
+
+def _compact_record(text, decoder):
+    """Decode the writer's trailing particle array one object at a time.
+
+    Hand all other layouts back to the standard JSON decoder. In particular
+    do not assume a match inside nested metadata is a top-level array.
+    """
+    marker = ',"grains":['
+    start = text.find(marker)
+    if start < 0 or not text.endswith("]}\n"):
+        return None
+    try:
+        header = decoder.decode(text[:start] + "}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(header, dict) or header.get("schema_version") not in (1, 2, 3):
+        return None
+    index, stop = start + len(marker), len(text) - 3
+    grains = []
+    while index < stop:
+        if text[index] != "{":
+            return None
+        item, index = decoder.raw_decode(text, index)
+        grains.append(_decode_grain(item, header["schema_version"]))
+        if index == stop:
+            break
+        if index >= stop - 1 or text[index] != ",":
+            return None
+        index += 1
+    return header, grains
+
+
 def _read_record(path):
     # Each trace can repeat the same pixel coordinates millions of times.
     # Share exact JSON numbers only within this read. A Python number hook
@@ -207,12 +247,26 @@ def _read_record(path):
                 numbers[text] = value
         return value
 
-    return json.loads(path.read_text(encoding="utf-8-sig"), parse_float=number)
+    text = path.read_text(encoding="utf-8-sig")
+    decoder = json.JSONDecoder(parse_float=number)
+    if len(text) >= 64 * 1024:
+        compact = _compact_record(text, decoder)
+        if compact is not None:
+            return compact
+    record = decoder.decode(text)
+    items = record.pop("grains", [])
+    if not isinstance(items, list):
+        raise ProjectError("项目中的颗粒列表无效。")
+    grains = []
+    for index, item in enumerate(items):
+        items[index] = None
+        grains.append(_decode_grain(item, record["schema_version"]))
+    return record, grains
 
 
 def load_project(path: Path) -> Project:
     try:
-        record = _read_record(path)
+        record, grains = _read_record(path)
         if record["schema_version"] not in (1, 2, 3):
             raise ProjectError("此项目版本无法由当前 PetroContour 打开。")
         if not isinstance(record.get("segmentation", {}), dict):
@@ -240,25 +294,10 @@ def load_project(path: Path) -> Project:
             options=ResultOptions(**record.get("options", {"confirmed_only": True})),
             segmentation=record.get("segmentation", {}),
         )
-        identifiers = set()
-        records = record.get("grains", [])
-        if not isinstance(records, list):
-            raise ProjectError("项目中的颗粒列表无效。")
-        for index, item in enumerate(records):
-            records[index] = None  # release the decoded lists as immutable rings replace them
-            grain_id = item["id"]
-            polygon = _polygon(item["polygon"], multipart=record["schema_version"] >= 3)
-            confirmed = item.get("confirmed", True)
-            if not isinstance(grain_id, str) or not grain_id or grain_id in identifiers:
-                raise ProjectError("项目中有无效或重复的颗粒编号。")
-            if polygon is None or type(confirmed) is not bool:
-                raise ProjectError("项目中有无效的颗粒记录。")
-            identifiers.add(grain_id)
-            project.grains.append(Grain(
-                grain_id, polygon, confirmed, review_flagged=item.get("review_flagged", False),
-                review_note=item.get("review_note", ""),
-                category=item.get("category", "未分类"),
-            ))
+        identifiers = {grain.id for grain in grains}
+        if len(identifiers) != len(grains):
+            raise ProjectError("项目中有无效或重复的颗粒编号。")
+        project.grains = grains
         existing_ids = (int(key[1:]) for key in identifiers if key.startswith("G") and key[1:].isdigit())
         project.next_id = max(1, int(record.get("next_id", 1)), max(existing_ids, default=0) + 1)
         data = record.get("calibration")
