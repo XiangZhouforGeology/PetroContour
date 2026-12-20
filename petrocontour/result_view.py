@@ -6,7 +6,7 @@ import math
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableView, QTabWidget,
     QVBoxLayout, QWidget,
@@ -19,6 +19,7 @@ from .window_frame import SurfaceDialog, WindowBar
 from .theme import tone
 from .project import ResultOptions
 from .project_output import colors_for
+from .shape_dialog import PRESETS, ShapeGroupDialog, parse_axes
 
 
 def fmt(value, digits=5):
@@ -323,16 +324,21 @@ class ResultDialog(SurfaceDialog):
         self.classes.setCurrentRow(0)
         self.confirmed = QCheckBox("仅使用已确认颗粒", checked=options.confirmed_only)
         controls.addWidget(self.confirmed)
-        controls.addWidget(caption("多选会合并计算。面积分母始终为完整分析区。"))
-        controls.addWidget(caption("三维晶形  S : I : L", "fileTitle"))
+        controls.addWidget(caption("各组共用完整分析区面积。勾选范围内的颗粒才参与计算。"))
+        self.groups = options.groups
+        group_row = QHBoxLayout()
+        self.group_button = QPushButton("分组设置三维晶形…")
+        self.group_button.clicked.connect(self._edit_groups)
+        group_row.addWidget(self.group_button, 1)
+        group_row.addWidget(guide_button(self, "groups", "示例"))
+        controls.addLayout(group_row)
+        self.group_hint = caption("")
+        controls.addWidget(self.group_hint)
+        controls.addWidget(caption("默认晶形  S : I : L", "fileTitle"))
         self.shape = QComboBox()
         self.shape.addItem("从截面宽长比分布拟合", None)
         self.shape.addItem("自定短轴、中轴、长轴", "custom")
-        for name, values in (
-            ("球形", (1, 1, 1)), ("斜长石 · 玄武岩示例", (1, 2.8, 4)),
-            ("斜长石 · 层状侵入体示例", (1, 1.5, 3)), ("橄榄石 · 示例", (1, 1.5, 2.5)),
-            ("石英 · 示例", (6, 7, 9)), ("碱性长石 · 示例", (1, 3, 4)),
-        ):
+        for name, values in PRESETS:
             self.shape.addItem(name, values)
         self.axes = QLineEdit()
         self.axes.setPlaceholderText("1 : 1.5 : 3")
@@ -358,8 +364,20 @@ class ResultDialog(SurfaceDialog):
         self.waiting = caption("参数已改变。点击左侧“按当前选择重算”查看本次结果。", "fileTitle")
         self.waiting.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.waiting)
+        receipt = QHBoxLayout()
         self.status = caption("")
-        layout.addWidget(self.status)
+        receipt.addWidget(self.status, 1)
+        self.locate = QPushButton("定位 SVG", objectName="vectorLink")
+        self.locate.clicked.connect(owner._show_vector_location)
+        self.locate.hide()
+        receipt.addWidget(self.locate)
+        self.svg_numbered = QCheckBox("带编号")
+        receipt.addWidget(self.svg_numbered)
+        self.svg_save = QPushButton("另存可编辑 SVG…")
+        self.svg_save.setToolTip("仅导出当前显示范围的独立路径。可在 CorelDRAW 中逐颗选取并编辑节点。")
+        self.svg_save.clicked.connect(self._save_vector)
+        receipt.addWidget(self.svg_save)
+        layout.addLayout(receipt)
         self.classes.itemChanged.connect(self._changed)
         self.confirmed.toggled.connect(self._changed)
         self.shape.currentIndexChanged.connect(self._shape_selected)
@@ -389,6 +407,8 @@ class ResultDialog(SurfaceDialog):
         self.stack.setCurrentWidget(self.waiting)
         self.status.clear()
         self.save.setEnabled(False)
+        self.svg_save.setEnabled(False)
+        self.locate.hide()
 
     def _options(self):
         names = tuple(self.classes.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.classes.count())
@@ -397,16 +417,25 @@ class ResultDialog(SurfaceDialog):
             raise ValueError("至少勾选一个颗粒类别。")
         axes = ()
         if self.shape.currentIndex():
-            try:
-                axes = tuple(float(v) for v in self.axes.text().translate(str.maketrans("：,，", ":::")).split(":"))
-            except ValueError:
-                raise ValueError("三轴比示例为 1 : 1.5 : 3。") from None
+            axes = parse_axes(self.axes.text())
         try:
             edges = tuple(float(v) for v in self.edges.text().replace("，", ",").split(",")) if self.edges.text().strip() else ()
         except ValueError:
             raise ValueError("固定边界请填写以逗号分隔的毫米数值。") from None
         return ResultOptions(names if len(names) != self.classes.count() else (),
-                             self.confirmed.isChecked(), axes, self.bins.value(), edges)
+                             self.confirmed.isChecked(), axes, self.bins.value(), edges, self.groups)
+
+    def _edit_groups(self):
+        try:
+            dialog = ShapeGroupDialog(self, self.owner, self._options())
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.groups = dialog.options.groups
+            self._changed()
+            self._recompute()
+        dialog.deleteLater()
 
     def _recompute(self):
         try:
@@ -421,12 +450,24 @@ class ResultDialog(SurfaceDialog):
     def _save(self):
         folder = self.owner._save_result(self.result, self)
         if folder is not None:
-            self.status.setText(f"已保存透明轮廓 PNG、可编辑 SVG 及测量结果 · {folder}")
+            self.locate.show()
+            self.status.setText("已保存全部计算结果。请导入 CorelDRAW-可编辑轮廓.svg，带编号版另存。")
 
-    def _show_results(self, result):
+    def _save_vector(self):
+        path = self.owner._save_svg(parent=self, grains=self.shown_grains, labels=self.svg_numbered.isChecked())
+        if path:
+            self.status.setText(f"已另存 {len(self.shown_grains)} 条独立路径 · {path.name}")
+            self.locate.show()
+
+    def _show_results(self, result, group_index=0):
         self.result = result
         self.save.setEnabled(True)
         summary, meta = result.analysis.summary, result.metadata
+        populations = meta.get("shape_groups", [])
+        self.group_hint.setText(f"已设置 {len(self.groups)} 组。未匹配的颗粒沿用下方方案。" if self.groups
+                                else "当前统一计算。可按灰度、类别或手选颗粒分别设置。")
+        self.save.setToolTip("保存合计、各组分表和曲线、完整轮廓 SVG 及 PNG。" if populations
+                             else "同时输出有编号、无编号的透明 PNG 和可编辑 SVG 轮廓。")
         section = QWidget()
         layout = QVBoxLayout(section)
         layout.setContentsMargins(5, 0, 0, 0)
@@ -447,7 +488,7 @@ class ResultDialog(SurfaceDialog):
             metrics.addWidget(tile, 1)
         layout.addLayout(metrics)
         shape = meta["shape_report"]
-        line = f"有效面积 {fmt(summary.roi_area)} {summary.unit}²"
+        line = ("全部所选组   ·   " if populations else "") + f"有效面积 {fmt(summary.roi_area)} {summary.unit}²"
         if result.rows:
             line += f"     入档 {meta['included_count']:,} 颗"
         if shape:
@@ -455,13 +496,42 @@ class ResultDialog(SurfaceDialog):
         if meta["pending_in_scope"]:
             line += f"      试算含 {meta['pending_in_scope']:,} 个待复核"
         layout.addWidget(caption(line, "attention"))
+        rows, details = result.rows, meta
+        shown = list(zip(result.grains, result.analysis.measurements))
+        if populations:
+            group_bar = QHBoxLayout()
+            group_bar.addWidget(caption("分组查看", "fileTitle"))
+            self.group_picker = QComboBox()
+            self.group_picker.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self.group_picker.setMinimumWidth(160)
+            self.group_picker.addItem("合计 · 各组独立校正后求和")
+            for i, group in enumerate(populations, 1):
+                info = group["metadata"]
+                report = info["shape_report"]
+                axes = group["axes"] or (report["applied"]["axes"] if report else ())
+                mode = "指定" if group["axes"] else "拟合"
+                self.group_picker.addItem(f"{i:03d}   {group['name']}  ·  {len(group['ids'])} 颗  ·  "
+                                          + (f"{mode} {axes_text(axes)}" if axes else "无可用截面"))
+            self.group_picker.setCurrentIndex(group_index)
+            self.group_picker.currentIndexChanged.connect(lambda i: self._show_results(result, i))
+            group_bar.addWidget(self.group_picker, 1)
+            if group_index:
+                part = populations[group_index - 1]
+                rows, details = part["rows"], part["metadata"]
+                keys = set(part["ids"])
+                shown = [(g, m) for g, m in shown if g.id in keys]
+                group_bar.addWidget(caption(f"入档 {details.get('included_count', 0)} 颗 · 体积分数 "
+                                            + (f"{details['total_modeled_volume_fraction']:.2%}" if rows else "—")))
+            layout.addLayout(group_bar)
+        self.shown_grains = tuple(g for g, _ in shown)
+        self.svg_save.setEnabled(bool(shown))
         tab_index = self.tabs.currentIndex() if self.tabs else (0 if result.rows else 2)
         tabs = self.tabs = QTabWidget()
         layout.addWidget(tabs, 1)
-        add_csd(tabs, result.rows, meta)
-        if not result.rows:
-            page(tabs, "CSD 分箱表").addWidget(caption(result.note, "attention"))
-        self._shapes(tabs, meta)
+        add_csd(tabs, rows, details)
+        if not rows:
+            page(tabs, "CSD 分箱表").addWidget(caption(details["csd_unavailable"], "attention"))
+        self._shapes(tabs, details)
         grain_page = page(tabs, "逐粒测量")
         grain_page.addWidget(caption("双击任意行回到原图。触边仅计区内面积。长度单位为 " + summary.unit + "。"))
         self.particles = table(
@@ -469,7 +539,7 @@ class ResultDialog(SurfaceDialog):
             ((g.id, g.category, "已确认" if g.confirmed else "待复核",
               {"edge": "触边", "complete": "完整", "empty": "空轮廓", "outside": "区外"}[m.status],
               m.area, m.equivalent_diameter, m.major, m.minor, m.minor / m.major if m.major else None,
-              m.angle_deg, m.centroid_x_px, m.centroid_y_px) for g, m in zip(result.grains, result.analysis.measurements)),
+              m.angle_deg, m.centroid_x_px, m.centroid_y_px) for g, m in shown),
         )
         self.particles.doubleClicked.connect(self._jump)
         grain_page.addWidget(self.particles)
@@ -478,7 +548,7 @@ class ResultDialog(SurfaceDialog):
         preview_page.addLayout(bar)
         bar.addWidget(caption("点击颗粒返回原图修订。"), 1)
         self.preview = AnnotationCanvas()
-        self.preview.show_subset(self.owner.canvas, (g.id for g in result.grains))
+        self.preview.show_subset(self.owner.canvas, (g.id for g in self.shown_grains))
         self.preview.clip_to_roi = True
         self.preview.set_layer("mask")
         self.preview.selection_changed.connect(self._preview_pick)
@@ -493,17 +563,18 @@ class ResultDialog(SurfaceDialog):
         fit.clicked.connect(self.preview.fit_image)
         bar.addWidget(fit)
         preview_page.addWidget(self.preview, 1)
-        preview_page.addWidget(caption("保存时同时输出有编号和无编号的透明 PNG、可编辑 SVG。轮廓线保留完整边界。"))
+        preview_page.addWidget(caption("右下角可单独导出当前范围的 SVG。每颗是一条独立曲线，编号为可编辑文字。"))
         warnings = page(tabs, "计算说明")
         info = QPlainTextEdit()
         info.setReadOnly(True)
         info.setPlainText("\n\n".join(filter(None, [
-            result.note, "纳入类别  " + "、".join(f"{key} ({n})" for key, n in meta["categories"].items()),
+            details["csd_unavailable"], "当前显示类别  " + "、".join(
+                f"{key} ({n})" for key, n in Counter(g.category for g in self.shown_grains).items()),
             f"范围外排除 {meta['excluded_by_scope']} 颗，区外 {summary.outside_count} 颗，空轮廓 {summary.empty_count} 颗。",
             "面积占比含触边的可见部分。体积占比用完整颗粒和随机取向相似椭球模型估算。差值用于核查，未强制配平。",
             "形态拟合采用 45 组椭球和 1,024 个取向，按截面宽长比累积分布的最大差排序。"
             "频率 R² 使用 25 档，可能为负。三轴比是总体推断，无法由单个二维切面确定真实三维形状。",
-            *meta["warnings"],
+            *details.get("warnings", []),
         ])))
         warnings.addWidget(info)
         tabs.setCurrentIndex(tab_index)
@@ -513,10 +584,11 @@ class ResultDialog(SurfaceDialog):
             old.deleteLater()
         self.stack.addWidget(section)
         self.stack.setCurrentWidget(section)
-        self.status.setText(result.note or (meta["warnings"][0] if meta["warnings"] else "计算完成。"))
+        messages = details.get("warnings", [])
+        self.status.setText(details["csd_unavailable"] or (messages[0] if messages else "计算完成。"))
 
     def _jump(self, index):
-        self.focus_grain = self.result.grains[index.row()].id
+        self.focus_grain = self.shown_grains[index.row()].id
         self.accept()
 
     def _preview_layer(self, index):
@@ -534,6 +606,25 @@ class ResultDialog(SurfaceDialog):
         distribution = page(tabs, "轴比分布")
         grouped = page(tabs, "分粒级晶形")
         report = meta["shape_report"]
+        if meta.get("shape_groups"):
+            layout.addWidget(caption("每组按自身晶形校正。选择上方分组可查看该组轴比分布、CSD、逐粒测量与轮廓。", "fileTitle"))
+            entries = []
+            for i, group in enumerate(meta["shape_groups"], 1):
+                info = group["metadata"]
+                model = info["shape_report"]
+                axes = group["axes"] or (model["applied"]["axes"] if model else ())
+                entries.append((f"{i:03d}", group["name"], group["source"], len(group["ids"]),
+                                info["complete_count"], info.get("included_count", 0),
+                                "指定" if group["axes"] else "拟合", axes_text(axes) or "—",
+                                f"{info['total_modeled_volume_fraction']:.3%}" if group["rows"] else "—"))
+            self.group_table = table(("序号", "组名", "依据", "颗粒", "完整", "入档", "方案", "S : I : L", "体积分数"), entries)
+            self.group_table.verticalHeader().hide()
+            self.group_table.doubleClicked.connect(lambda idx: self.group_picker.setCurrentIndex(idx.row()+1))
+            layout.addWidget(self.group_table)
+            for view in (distribution, grouped):
+                view.addWidget(caption("请选择上方的具体分组查看。合计由各组独立校正得到，没有统一的轴比。"))
+                view.addStretch(1)
+            return
         if not report:
             for view in (layout, distribution, grouped):
                 view.addWidget(caption(meta["csd_unavailable"], "attention"))
@@ -543,14 +634,16 @@ class ResultDialog(SurfaceDialog):
                    list(zip(x, report["applied"]["frequency"]))),
                   ("样品", "accent", list(zip(x, report["observed"])))]
         layout.addWidget(Plot("截面宽 / 长", "相对频率  ·  25 档", 1, series, frequency=True), 1)
-        layout.addWidget(caption("候选按累积分布差从小到大排序。双击一行可将该轴比填入左侧，重算后生效。"))
+        layout.addWidget(caption("请点「分组设置三维晶形」调整本组的三轴比。" if self.groups else
+                                 "候选按累积分布差从小到大排序。双击一行可将该轴比填入左侧，重算后生效。"))
         candidates = report["candidates"]
         self.ranking = table(("排名", "短轴 S", "中轴 I", "长轴 L", "S / I", "I / L", "分布差", "频率 R²"),
                              ((i, *p["axes"], p["s_i"], p["i_l"], p["distance"], p["frequency_r_squared"])
                               for i, p in enumerate(candidates, 1)), stretch=True)
         self.ranking.setMinimumHeight(135)
         self.ranking.setMaximumHeight(178)
-        self.ranking.doubleClicked.connect(lambda index: self._use_candidate(candidates[index.row()]["axes"]))
+        if not self.groups:
+            self.ranking.doubleClicked.connect(lambda index: self._use_candidate(candidates[index.row()]["axes"]))
         layout.addWidget(self.ranking)
         stability = report["stability"]
         if stability:

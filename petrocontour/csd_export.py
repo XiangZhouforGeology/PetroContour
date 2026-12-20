@@ -264,7 +264,7 @@ def _write_fallback_svg(path, points, bounds, fit_line, description):
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def write_csd_outputs(directory: Path, rows: Sequence[Mapping], metadata: Mapping) -> dict[str, Path]:
+def write_csd_outputs(directory: Path, rows: Sequence[Mapping], metadata: Mapping, *, _group=None) -> dict[str, Path]:
     """Export paper-style bins, an SVG and the full analysis configuration."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -283,7 +283,8 @@ def write_csd_outputs(directory: Path, rows: Sequence[Mapping], metadata: Mappin
     details = [str(metadata[key]) for key in ("name", "method") if metadata.get(key)]
     description = " | ".join([TITLE, *details])
 
-    outputs = {kind: directory / f"csd_{name}" for kind, name in (
+    prefix = "csd" if _group is None else f"csd_group_{_group:03d}"
+    outputs = {kind: directory / f"{prefix}_{name}" for kind, name in (
         ("table", "table.csv"), ("curve", "curve.svg"), ("metadata", "metadata.json"),
     )}
     with TemporaryDirectory(prefix=".csd-", dir=directory) as temporary:
@@ -303,4 +304,10 @@ def write_csd_outputs(directory: Path, rows: Sequence[Mapping], metadata: Mappin
             _write_fallback_svg(svg, points, bounds, fit_line, description)
         for path in outputs.values():
             (staging / path.name).replace(path)
+    for number, group in enumerate(metadata.get("shape_groups", ()), 1):
+        if group["rows"]:
+            info = dict(group["metadata"], group_number=number, group_name=group["name"],
+                        group_source=group["source"], grain_ids=group["ids"], input=metadata.get("input"))
+            paths = write_csd_outputs(directory, group["rows"], info, _group=number)
+            outputs.update({f"group_{number:03d}_{kind}": path for kind, path in paths.items()})
     return outputs

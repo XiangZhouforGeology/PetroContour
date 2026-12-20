@@ -265,6 +265,9 @@ class MainWindow(
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.cursor_position = label("", "statusBarText")
         footer.addWidget(self.message, 1)
+        self.vector_location = button("定位 SVG", self._show_vector_location, "vectorLink")
+        self.vector_location.hide()
+        footer.addWidget(self.vector_location)
         footer.addWidget(self.cursor_position)
         self.author = button("中国地质大学（武汉）  周翔", self.about, "credit", "关于 PetroContour · zhouxiang@cug.edu.cn")
         footer.addSpacing(12)
@@ -487,7 +490,12 @@ class MainWindow(
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(0, 0, 3, 0)
         layout.setSpacing(7)
-        layout.addWidget(label("工程概况  ·  全部分割", "section"))
+        heading = QHBoxLayout()
+        heading.addWidget(label("工程概况  ·  全部分割", "section"), 1)
+        self.group_settings = button("分组晶形…", self._edit_project_groups, "vectorLink",
+                                     "按灰度区间、类别或选中颗粒分别设置 S、I、L 并计算")
+        heading.addWidget(self.group_settings)
+        layout.addLayout(heading)
         scale = frame("scaleCard")
         scale_layout = QVBoxLayout(scale)
         scale_layout.setContentsMargins(9, 6, 9, 6)
@@ -566,6 +574,9 @@ class MainWindow(
         self.save_as_action = action(more, "工程另存为…", lambda: self.save_current(save_as=True),
                                      QKeySequence("Ctrl+Shift+S"))
         self.export_action = action(more, "另存已确认颗粒分析包…", self.export_current)
+        self.svg_menu = more.addMenu("另存可编辑 SVG 轮廓")
+        action(self.svg_menu, "无编号 · 每颗一条路径…", self._save_svg)
+        action(self.svg_menu, "带编号 · 编号文字独立…", lambda: self._save_svg(labels=True))
         more.addSeparator()
         self.scale_menu = more.addMenu("标尺与区域")
         action(self.scale_menu, "读取分析区和标尺（JSON）…", self._import_roi)
@@ -780,6 +791,7 @@ class MainWindow(
         self._display = prepared.display
         self.photo = photo
         self.project = project
+        self.vector_location.hide()
         self._review_scope_ids = None
         self._track_project(path)
         self.selection = None
@@ -853,7 +865,7 @@ class MainWindow(
             self.image_info.setText(f"{self.photo.width} × {self.photo.height} px")
         for widget in [
             *self.tools.values(), self.suggest_btn, self.gray_sampling_btn, self.save_as_action, self.export_action,
-            self.find_action, self.scale_menu, self.review_workspace_menu, self.records_menu,
+            self.find_action, self.svg_menu, self.scale_menu, self.review_workspace_menu, self.records_menu,
             self.save_btn, self.spacing_btn, self.auto_btn, self.mask_btn, self.layer, self.vector_btn,
         ]:
             widget.setEnabled(project is not None)
@@ -910,6 +922,9 @@ class MainWindow(
         p = self.project
         self._show_segment_settings()
         if p:
+            if p.options.groups:
+                from .shape_groups import update_manual_groups
+                update_manual_groups(p)
             palette = colors_for(p.grains)
             self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
             self.canvas.set_annotations(

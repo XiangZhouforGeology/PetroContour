@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from .core import Calibration, Grain, Polygon, draw_overlay, write_measurements, write_summary
 from .outline_export import write_contours
 from .review_areas import ReviewAreas
+from .shape_groups import checked_axes, checked_groups
 
 
 class ProjectError(ValueError):
@@ -23,18 +24,19 @@ class ResultOptions:
     axes: tuple[float, ...] = ()  # Empty means fit the population.
     bins: int = 4
     edges: tuple[float, ...] = ()
+    groups: tuple = ()
 
     def __post_init__(self):
         if (not isinstance(self.categories, (tuple, list))
                 or any(not isinstance(v, str) or not v.strip() for v in self.categories)
                 or type(self.confirmed_only) is not bool or type(self.bins) is not int or not 1 <= self.bins <= 16):
             raise ProjectError("项目中的计算范围或分档无效。")
-        if not isinstance(self.axes, (tuple, list)) or (self.axes and (
-                len(self.axes) != 3 or any(type(v) not in (int, float) or not math.isfinite(v) for v in self.axes)
-                or not 0 < self.axes[0] <= self.axes[1] <= self.axes[2] <= self.axes[0] * 100)):
-            raise ProjectError("请填写短轴 ≤ 中轴 ≤ 长轴的三项正数，长短比不超过 100。")
+        try:
+            object.__setattr__(self, "axes", checked_axes(self.axes))
+            object.__setattr__(self, "groups", checked_groups(self.groups))
+        except (ValueError, TypeError) as error:
+            raise ProjectError(str(error)) from error
         object.__setattr__(self, "categories", tuple(dict.fromkeys(self.categories)))
-        object.__setattr__(self, "axes", tuple(self.axes))
         if not isinstance(self.edges, (list, tuple)):
             raise ProjectError("固定分档需要一组毫米数值。")
         if self.edges:
@@ -149,6 +151,8 @@ def save_project(path: Path, project: Project, *, destination_dir=None, create_o
     }
     if project.review_areas.regions:
         record["review_areas"] = asdict(project.review_areas)
+    if not project.options.groups:
+        record["options"].pop("groups")
     temporary = None
     try:
         with NamedTemporaryFile(

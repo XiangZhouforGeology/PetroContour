@@ -3,18 +3,21 @@
 import csv
 from colorsys import hsv_to_rgb
 import json
+import re
+from shutil import copyfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .core import _mask, _spreadsheet_text, draw_overlay, write_measurements, write_summary
-from .outline_export import FILES as CONTOUR_FILES, write_contours
+from .outline_export import EDITABLE, NUMBERED, FILES as CONTOUR_FILES, write_contours
 from .project import ProjectError, load_project, photo_sha256, save_project
 
 
 PALETTE = ("#63b5ff", "#ffad60", "#a2afff", "#ed84b3", "#f2d66f", "#53d3da", "#ef816a", "#c8e99a")
 MANIFEST = "petrocontour-results.json"
 ARTIFACTS = {
-    *CONTOUR_FILES, "segmentation_preview_unlabeled.jpg",
+    *CONTOUR_FILES, EDITABLE, NUMBERED, "segmentation_preview_unlabeled.jpg",
+    "shape_groups.csv", "shape_assignments.csv",
     "project.pcproj", "measurements.csv", "summary.csv", "categories.csv", "segmentation.png",
     "segmentation_preview.jpg", "csd_table.csv", "csd_curve.svg", "csd_metadata.json", "observed_grains.csv",
     "axis_ratios.csv", "shape_frequencies.csv", "shape_by_size.csv", "analysis.json", "shape_stability.csv",
@@ -100,6 +103,27 @@ def _shape_files(folder, report, groups):
           for p in groups))
 
 
+def _group_files(folder, meta):
+    groups = meta.get("shape_groups", ())
+    if not groups:
+        return
+    by_grain = []
+    summary = []
+    for number, group in enumerate(groups, 1):
+        info = group["metadata"]
+        report = info.get("shape_report")
+        axes = group["axes"] or (report["applied"]["axes"] if report else ("", "", ""))
+        name = _spreadsheet_text(group["name"])
+        prefix = f"csd_group_{number:03d}" if group["rows"] else ""
+        summary.append((number, name, _spreadsheet_text(group["source"]), len(group["ids"]), info["complete_count"],
+                        info.get("included_count", 0), "fixed" if group["axes"] else "auto", *axes,
+                        info.get("total_modeled_volume_fraction"), prefix, info["csd_unavailable"]))
+        by_grain.extend((_spreadsheet_text(gid), number, name, meta["gray_means"].get(gid)) for gid in group["ids"])
+    _csv(folder / "shape_groups.csv", ("group", "name", "source", "grains", "complete", "included", "mode",
+                                       "S", "I", "L", "volume_fraction", "file_prefix", "note"), summary)
+    _csv(folder / "shape_assignments.csv", ("grain_id", "group", "name", "mean_gray"), by_grain)
+
+
 def _render(folder, result, image):
     import numpy as np
     from PIL import Image, ImageColor
@@ -129,6 +153,9 @@ def _render(folder, result, image):
     segmentation.save(folder / "segmentation.png")
     del segmentation, pixels, valid
     write_contours(folder, result.grains, image.size)
+    # Distinct names are essential when Explorer hides registered file extensions.
+    copyfile(folder / "contours.svg", folder / EDITABLE)
+    copyfile(folder / "contours-numbered.svg", folder / NUMBERED)
     for filename, labels in (("segmentation_preview.jpg", True), ("segmentation_preview_unlabeled.jpg", False)):
         with draw_overlay(image, result.grains, project.roi, analysis, labels=labels) as overlay:
             overlay.thumbnail((1800, 1800))
@@ -137,6 +164,7 @@ def _render(folder, result, image):
         json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8",
     )
     _shape_files(folder, result.metadata["shape_report"], result.metadata["size_groups"])
+    _group_files(folder, metadata)
     if result.rows:
         from .csd_export import write_csd_outputs
         from .csd_inputs import from_analysis
@@ -148,6 +176,10 @@ def _render(folder, result, image):
 
 def publish(folder, source_hash, render, allowed=ARTIFACTS):
     """Only replace known files from this source. Roll back failed Windows file replacements."""
+    def managed(name):
+        return isinstance(name, str) and (name in allowed or (allowed is ARTIFACTS and re.fullmatch(
+            r"csd_group_[0-9]{3,}_(?:table\.csv|curve\.svg|metadata\.json)", name)))
+
     folder = Path(folder)
     if folder.is_symlink() or folder.is_junction():
         raise ValueError("请将结果保存到实际目录。")
@@ -159,14 +191,14 @@ def publish(folder, source_hash, render, allowed=ARTIFACTS):
         if not isinstance(record, dict) or record.get("source_sha256") != source_hash:
             raise ValueError("结果目录属于不同的原始文件。请另选保存位置。")
         names = record.get("files")
-        if not isinstance(names, list) or not all(isinstance(name, str) and name in allowed for name in names):
+        if not isinstance(names, list) or not all(map(managed, names)):
             raise ValueError("已有结果目录的文件清单不兼容，请另选目录。")
         previous = set(names)
     with TemporaryDirectory(dir=folder, prefix=".new-") as temp:
         stage = Path(temp)
         render(stage)
         files = {file.name for file in stage.iterdir()}
-        if not files <= allowed:
+        if not all(map(managed, files)):
             raise ValueError("发现未知的分析产物。")
         for name in files | previous:
             path = folder / name

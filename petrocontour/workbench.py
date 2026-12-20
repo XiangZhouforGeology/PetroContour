@@ -232,6 +232,7 @@ class WorkbenchMixin:
         if self.project.grains and QMessageBox.question(
             parent, "重新分割当前工程",
             f"重新分割会替换当前 {len(self.project.grains)} 个轮廓和复核记录，可撤销。\n"
+            "手选晶形组会清除，灰度区间和类别分组会保留。\n"
             "只想按现有修订重算，请取消后点“查看结果”。\n继续重新分割吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Yes:
@@ -300,6 +301,19 @@ class WorkbenchMixin:
             self._update_result_state()
         return result
 
+    def _edit_project_groups(self, *, selected=False):
+        if not self.project or not self.project.grains:
+            self.notice("请先分割或导入轮廓。")
+            return
+        from .shape_dialog import ShapeGroupDialog
+
+        self._metadata_edited()
+        dialog = ShapeGroupDialog(self, self, self.project.options, use_selection=selected)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if self._results_for(dialog.options, self) is not None:
+                self._view_results()
+        dialog.deleteLater()
+
     def _view_results(self):
         if not self.project or not self.project.grains:
             self.notice("请先自动分割、导入掩膜或圈定颗粒。")
@@ -335,6 +349,49 @@ class WorkbenchMixin:
             if result is not None:
                 self._save_result(result, self)
 
+    def _show_vector_location(self):
+        from PySide6.QtCore import QDir, QProcess, QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        path = self._saved_vector
+        if not path.is_file():
+            self.notice("文件已被移动，请重新保存或导出 SVG。")
+            return
+        started, _ = QProcess.startDetached("explorer.exe", ["/select,", QDir.toNativeSeparators(str(path))])
+        if not started:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    def _remember_vector(self, path):
+        self._saved_vector = path
+        self.vector_location.setToolTip(str(path))
+        self.vector_location.show()
+
+    def _save_svg(self, *, parent=None, grains=None, labels=False):
+        if not self.project:
+            return
+        from .analysis_session import scoped_grains
+        from .outline_export import save_vector
+
+        parent = parent or self
+        grains = scoped_grains(self.project) if grains is None else tuple(grains)
+        if not grains:
+            self.notice("当前范围没有可导出的轮廓。请检查类别和确认条件。")
+            return
+        suffix = "-带编号" if labels else ""
+        default = self.photo.path.with_name(f"{self.photo.path.stem}-可编辑轮廓{suffix}.svg")
+        name, _ = QFileDialog.getSaveFileName(parent, f"另存 {len(grains)} 颗独立轮廓", str(default),
+                                              "可编辑矢量轮廓 (*.svg)")
+        destination = self._destination(name, ".svg") if name else None
+        if not destination:
+            return
+        size = self.photo.image.size
+        saved = run_task(parent, "正在写入逐颗可编辑的矢量路径…",
+                         lambda: save_vector(destination, grains, size, labels))
+        if saved:
+            self._remember_vector(saved)
+            self.notice(f"已另存 {len(grains)} 颗独立轮廓 · {saved}")
+        return saved
+
     def _save_result(self, result, parent):
         if result.project != self.project:
             self.notice("工程已变化，请重新计算后保存。")
@@ -364,7 +421,9 @@ class WorkbenchMixin:
                 self._track_project(written / "project.pcproj")
                 self.dirty = False
                 self._title()
-            self.notice(f"已保存 · 透明轮廓 PNG 和可编辑 SVG 各含有编号、无编号两版 · {written}")
+            from .outline_export import EDITABLE
+            self._remember_vector(written / EDITABLE)
+            self.notice(f"已保存 · 用 CorelDRAW 导入「{EDITABLE}」或带编号版 · {written}")
         return written
 
     def _update_result_state(self):
@@ -373,8 +432,12 @@ class WorkbenchMixin:
         self.results_btn.setEnabled(grains)
         self.results_btn.setText("查看结果" if self._last_result or not grains else "重算并查看结果")
         if self.project:
+            self.group_settings.setEnabled(grains)
+            count = len(self.project.options.groups)
+            self.group_settings.setText(f"分组晶形 · {count}" if count else "分组晶形…")
             self.scope_info.setVisible(grains)
-            self.export_btn.setToolTip("重算并更新同名产物，保留其他文件。\n" + str(default_directory(self.photo.path)))
+            self.export_btn.setToolTip("保存结果含逐颗可编辑的 SVG、透明 PNG 及测量结果。保存后可点击「定位 SVG」。\n"
+                                       + str(default_directory(self.photo.path)))
             options = self.project.options
             mode = "仅已确认" if options.confirmed_only else "含待复核" if any(
                 not g.confirmed for g in self.project.grains) else "全部已确认"

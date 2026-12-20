@@ -28,6 +28,7 @@ class ReviewEditMixin:
         self.review_menu = QMenu(self.review_button)
         self.review_menu.addAction("重新圈定这颗", self._start_redraw)
         self.review_menu.addAction("设置颗粒类别…", self._assign_category)
+        self.review_menu.addAction("将所选设为晶形组…", lambda: self._edit_project_groups(selected=True))
         self.review_menu.addAction("沿线细分", self._start_review_cut)
         self.review_menu.addAction("矩形规则细分…", self._choose_rule_split)
         self.review_menu.addAction("带间隔细分…", self._configure_review_cut)
@@ -51,7 +52,7 @@ class ReviewEditMixin:
         grain = self._review_grain()
         multiple = len(self._selected_review_ids()) > 1
         for action in self.review_menu.actions():
-            action.setEnabled(not multiple or action.text().startswith(("设置颗粒类别", "合并颗粒")))
+            action.setEnabled(not multiple or action.text().startswith(("设置颗粒类别", "合并颗粒", "将所选设为晶形组")))
         if multiple:
             return
         self.remove_hole_action.setEnabled(bool(grain and any(p.holes for p in grain.polygon.parts)))
@@ -285,8 +286,11 @@ class ReviewEditMixin:
             merged if grain.id == lead.id else grain
             for grain in project.grains if grain.id == lead.id or grain.id not in removed_ids
         ]
-        for polygon in polygons[1:]:
-            project.add_grain(polygon, confirmed=False, category=lead.category, review_note=annotation)
+        children = [project.add_grain(polygon, confirmed=False, category=lead.category, review_note=annotation).id
+                    for polygon in polygons[1:]]
+        if children and project.options.groups:
+            from .shape_groups import update_manual_groups
+            update_manual_groups(project, parent=lead.id, children=children)
         self.selection = lead.id
         self._select_review_row(lead.id)
         self.set_mode("select")

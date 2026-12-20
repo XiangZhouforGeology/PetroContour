@@ -1,6 +1,8 @@
 """Transparent line work. SVG coordinates remain on the oriented photo's pixel grid."""
 
 FILES = {"contours.png", "contours-numbered.png", "contours.svg", "contours-numbered.svg"}
+EDITABLE = "CorelDRAW-可编辑轮廓.svg"
+NUMBERED = "CorelDRAW-可编辑轮廓-带编号.svg"
 INK = "#174da1"
 
 
@@ -31,22 +33,47 @@ def contour_svg(grains, size, *, labels=False):
     w, h = size
     root = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", version="1.1",
                       width=str(w), height=str(h), viewBox=f"0 0 {w} {h}")
-    paths = ET.SubElement(root, "g", id="contours", stroke=INK, fill="none",
-                          **{"stroke-width": str(_pen(size)), "stroke-linejoin": "round", "fill-rule": "evenodd"})
-    numbers = ET.SubElement(root, "g", id="grain-labels", fill=INK,
-                            **{"font-size": str(5 * _pen(size) + 8), "font-family": "Arial, sans-serif"}) if labels else None
+    # Do not rely on group-level style inheritance. A drawing program can now
+    # move a single path out of the document without losing its stroke.
+    stroke = str(_pen(size))
+    numbers = []
     for index, grain in enumerate(grains, 1):
         polygon = grain.polygon
         data = " ".join("M" + " L".join(f"{_number(x)} {_number(y)}" for x, y in ring) + " Z"
                         for ring in polygon.rings)
-        ET.SubElement(paths, "path", id=f"grain-{index}", d=data, **{
+        ET.SubElement(root, "path", id=f"grain-{index}", d=data, stroke=INK, fill="none", **{
+            "stroke-width": stroke, "stroke-linejoin": "round", "fill-rule": "evenodd",
             "data-grain-id": _text(grain.id), "data-category": _text(grain.category),
             "data-part-rings": ",".join(str(len(part.rings)) for part in polygon.parts),
         })
         if labels:
             x, y = _label(grain, size)
-            ET.SubElement(numbers, "text", id=f"label-{index}", x=str(x), y=str(y+5*_pen(size)+8)).text = _text(grain.id)
+            text = ET.Element("text", id=f"label-{index}", fill=INK, x=str(x), y=str(y+5*_pen(size)+8),
+                              **{"font-size": str(5 * _pen(size) + 8), "font-family": "Arial"})
+            text.text = _text(grain.id)
+            numbers.append(text)
+    root.extend(numbers)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def save_vector(path, grains, size, labels=False):
+    """Atomically publish an independent SVG, without a raster or a CSD dependency."""
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
+
+    if path.suffix.lower() != ".svg" or path.is_symlink():
+        raise ValueError("请指定独立的 .svg 文件。")
+    data = contour_svg(grains, size, labels=labels)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(data)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return path
 
 
 def write_contours(folder, grains, size):

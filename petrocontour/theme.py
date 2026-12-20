@@ -100,9 +100,9 @@ QPushButton#primary:disabled { background: $field; border-color: $border; color:
 QPushButton#tool { text-align: left; padding-left: 10px; background: $field; border-color: $border; }
 QPushButton#tool:hover { background: $soft; border-color: $accent; }
 QPushButton#tool:checked { background: $soft; border-color: $accent; color: $accent; font-weight: 700; }
-QPushButton#guideLink { color: $accent; font-size: 12px; background: $soft; border: 1px solid $soft;
+QPushButton#vectorLink, QPushButton#guideLink { color: $accent; font-size: 12px; background: $soft; border: 1px solid $soft;
     border-radius: 5px; min-height: 20px; padding: 1px 7px; }
-QPushButton#guideLink:hover, QPushButton#question:hover { background: $hover; border-color: $accent; }
+QPushButton#vectorLink:hover, QPushButton#guideLink:hover, QPushButton#question:hover { background: $hover; border-color: $accent; }
 QPushButton#question { text-align: left; color: $accent; font-size: 13px; padding: 6px 9px;
   border: 1px solid $border; background: $field; }
 QPushButton#credit { color: $muted; font-size: 11px; padding: 1px; border: none; background: transparent; min-height: 16px; }

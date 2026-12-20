@@ -78,6 +78,7 @@ def run_csd_job(
         kind = KINDS.get(source.suffix.lower())
     input_notes = {}
     preview = None
+    grouped = None
     if kind == "table":
         data = load_table(
             source, unit=unit, effective_area=effective_area, area_unit=area_unit, summary_path=summary_path,
@@ -103,7 +104,17 @@ def run_csd_job(
         if project.sha256 and project.sha256 != photo_sha256(photo.path):
             raise ValueError("已有项目的图像校验未通过。")
         grains = scoped_grains(project)
-        analysis = measure(grains, photo.image.size, project.roi, project.calibration)
+        if project.options.groups and shape is None:
+            from .analysis_session import compute_results
+            if bins_per_decade is not None or edges is not None:
+                project.options = replace(project.options, edges=() if edges is None else tuple(edges),
+                                          bins=project.options.bins if bins_per_decade is None else bins_per_decade)
+            grouped = compute_results(project, photo.image.size, bootstrap=bootstrap)
+            if not grouped.rows:
+                raise ValueError(grouped.note)
+            analysis = grouped.analysis
+        else:
+            analysis = measure(grains, photo.image.size, project.roi, project.calibration)
         if shape is None:
             shape = project.options.axes or "auto"
         if bins_per_decade is None and edges is None:
@@ -143,9 +154,12 @@ def run_csd_job(
         shape_mode = data.shape
     elif isinstance(shape, str) and shape not in {"auto", "sphere"}:
         shape_mode = normalized_shape(_number_list(shape))
-    rows, metadata = calculate_csd(
-        data, shape=shape_mode, edges=edges, bins_per_decade=bins_per_decade, bootstrap=bootstrap,
-    )
+    if grouped:
+        rows, metadata = grouped.rows, grouped.metadata
+    else:
+        rows, metadata = calculate_csd(
+            data, shape=shape_mode, edges=edges, bins_per_decade=bins_per_decade, bootstrap=bootstrap,
+        )
     metadata.update(
         petrocontour_version=__version__,
         input={"kind": kind, "name": source.name, "sha256": photo_sha256(source), **input_notes},

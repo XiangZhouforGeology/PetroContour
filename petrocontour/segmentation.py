@@ -167,8 +167,10 @@ def segment_maps(paths, size, roi, minimum, *, by_value=False):
 
 def apply_segmentation(project, outlines, settings):
     """Return an independent replacement. Review/undo history is owned by the caller."""
+    # Re-segmentation creates new identifiers. Keep reusable intensity and category rules only.
     updated = replace(project, grains=[], segmentation=settings,
-                      options=replace(project.options, categories=(), confirmed_only=False))
+                      options=replace(project.options, categories=(), confirmed_only=False,
+                                      groups=tuple(r for r in project.options.groups if not r.ids)))
     for category, polygon in outlines:
         updated.add_grain(polygon, confirmed=False, category=category)
     return updated

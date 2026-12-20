@@ -87,7 +87,7 @@ def _size_groups(measurements, scale):
     return groups
 
 
-def compute_results(project, size, *, cache=None):
+def compute_results(project, size, *, cache=None, bootstrap=256):
     project = replace(project, grains=list(project.grains))
     grains = scoped_grains(project)
     if not grains:
@@ -112,7 +112,14 @@ def compute_results(project, size, *, cache=None):
         warnings.append("分离片段按同一颗粒计数，间隙不计面积。等效轴长和方向受各片段间距影响。")
     if not math.isclose(sum(m.area or 0 for m in analysis.measurements), summary.target_area, rel_tol=1e-10):
         warnings.append("存在重叠轮廓。面积占比按并集统计，粒径按轮廓计数，请检查重复颗粒。")
-    if len({g.category for g in grains}) > 1:
+    groups, means = [], {}
+    if options.groups:
+        from .shape_groups import mean_grays, partition_shapes
+
+        if any(r.gray for r in options.groups):
+            means = mean_grays(project, grains, size)
+        groups = partition_shapes(options.groups, grains, means, options.axes)
+    elif len({g.category for g in grains}) > 1:
         warnings.append("所选多个类别合并为一个总体拟合，混合晶形可能影响校正。")
     rows, metadata = [], {}
     if not summary.complete_count:
@@ -123,16 +130,38 @@ def compute_results(project, size, *, cache=None):
         try:
             data = from_analysis(analysis, name=project.specimen or project.image_path.stem)
             data = replace(data, source=project.image_path.name, warnings=())
-            rows, metadata = calculate_csd(data, shape=options.axes or "auto", bins_per_decade=options.bins,
-                                           edges=options.edges or None)
             if options.edges:
                 included = {g.grain_id for g in data.grains if options.edges[0] <= g.major_mm <= options.edges[-1]}
                 sample = [m for m in sample if m.grain_id in included]
+            if groups:
+                from .group_csd import grouped_csd
+                rows, metadata = grouped_csd(data, groups, edges=options.edges or None,
+                                             bins_per_decade=options.bins, bootstrap=bootstrap)
+            else:
+                rows, metadata = calculate_csd(data, shape=options.axes or "auto", bins_per_decade=options.bins,
+                                               edges=options.edges or None, bootstrap=bootstrap)
         except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
             note = f"本次 CSD 未生成。{exc}"
     volume = metadata.get("total_modeled_volume_fraction")
-    shape = shape_report(sample, options.axes)
-    populations = _size_groups(sample, summary.unit)
+    shape = populations = None
+    if groups:
+        complete = {m.grain_id: m for m in analysis.measurements if m.status == "complete"}
+        in_range = {m.grain_id for m in sample if m.status == "complete"}
+        for group in groups:
+            subset = [complete[k] for k in group["ids"] if k in in_range]
+            count = sum(k in complete for k in group["ids"])
+            group.setdefault("rows", [])
+            info = group.setdefault("metadata", {})
+            info.update(complete_count=count, shape_report=shape_report(subset, group["axes"]),
+                        size_groups=_size_groups(subset, summary.unit), summary={"unit": summary.unit},
+                        csd_unavailable=note or ("该组没有入档截面。" if count else "该组没有完整颗粒。"))
+            if group["rows"]:
+                info["csd_unavailable"] = ""
+        metadata.update(shape_groups=groups, gray_means=means,
+                        assignment_priority=["manual", "mean_gray", "category", "default"])
+    else:
+        shape = shape_report(sample, options.axes)
+        populations = _size_groups(sample, summary.unit)
     metadata.update(
         petrocontour_version=__version__,
         input={"kind": "project", "name": project.image_path.name, "sha256": project.sha256,

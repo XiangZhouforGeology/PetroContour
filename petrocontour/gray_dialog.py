@@ -395,6 +395,7 @@ class GraySamplingDialog(SurfaceDialog):
         close.clicked.connect(self.reject)
         footer.addWidget(close)
         self.export = QPushButton("导出二值 PNG…")
+        self.export.setToolTip("此处只导出二值位图。需要可编辑 SVG 时，请先点「生成可复核颗粒」，再在主窗口点「保存结果」。")
         self.export.clicked.connect(self._export)
         footer.addWidget(self.export)
         self.apply_grains = QPushButton("生成可复核颗粒", objectName="primary")

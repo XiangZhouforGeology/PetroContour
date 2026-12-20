@@ -208,7 +208,7 @@ def _fit_curve(midpoints, density, counts):
     }
 
 
-def calculate_csd(data, *, shape="auto", edges=None, bins_per_decade=4, bootstrap=256):
+def calculate_csd(data, *, shape="auto", edges=None, bins_per_decade=4, bootstrap=256, _pool=None):
     """Return paper-table rows and provenance using a fixed, explicit model."""
     major = np.array([g.major_mm for g in data.grains], dtype=float)
     minor = np.array([g.minor_mm for g in data.grains], dtype=float)
@@ -240,8 +240,11 @@ def calculate_csd(data, *, shape="auto", edges=None, bins_per_decade=4, bootstra
     expected = kernel @ corrected * area
     volume_by_bin = (math.pi / 6) * axes[0] * axes[1] * corrected * (bounds[1:] ** 4 - bounds[:-1] ** 4) / (4 * widths)
     if bootstrap:
-        simulated_counts = np.random.default_rng(1729).poisson(counts, size=(bootstrap, len(counts)))
+        rng = np.random.default_rng(1729) if _pool is None else _pool[0]
+        simulated_counts = rng.poisson(counts, size=(bootstrap, len(counts)))
         draws, _ = unfold(simulated_counts / area, kernel)
+        if _pool is not None:
+            _pool[1][:] += draws / widths
         interval = np.quantile(draws / widths, (0.025, 0.975), axis=0)
     else:
         interval = None
