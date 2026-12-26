@@ -43,9 +43,12 @@ def caption(text, style="subtle"):
 
 
 class Records(QAbstractTableModel):
-    def __init__(self, header, rows, parent):
+    def __init__(self, header, rows, parent, row_values=None):
         super().__init__(parent)
-        self.header, self.rows = header, list(rows)
+        self.header = header
+        # Large imported tables can supply an indexed sequence and format only visible rows.
+        self.rows = rows if row_values else list(rows)
+        self.row_values = row_values
 
     def rowCount(self, parent=QModelIndex()):
         return len(self.rows)
@@ -56,22 +59,21 @@ class Records(QAbstractTableModel):
     def data(self, index, role):
         if not index.isValid():
             return None
-        value = self.rows[index.row()][index.column()]
-        if role == Qt.ItemDataRole.DisplayRole:
-            return fmt(value, 5)
-        if role == Qt.ItemDataRole.ToolTipRole:
-            return fmt(value, 15)
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return Qt.AlignmentFlag.AlignCenter
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            row = self.rows[index.row()]
+            value = (self.row_values(row) if self.row_values else row)[index.column()]
+            return fmt(value, 5 if role == Qt.ItemDataRole.DisplayRole else 15)
 
     def headerData(self, index, orientation, role):
         if role == Qt.ItemDataRole.DisplayRole:
             return self.header[index] if orientation == Qt.Orientation.Horizontal else str(index + 1)
 
 
-def table(headers, rows, *, stretch=False):
+def table(headers, rows, *, stretch=False, row_values=None):
     view = QTableView()
-    view.setModel(Records(headers, rows, view))
+    view.setModel(Records(headers, rows, view, row_values))
     view.setAlternatingRowColors(True)
     view.verticalHeader().setDefaultSectionSize(28)
     view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

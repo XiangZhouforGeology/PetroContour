@@ -102,6 +102,18 @@ def main(argv=None):
         comparison.reject()
         with TemporaryDirectory(prefix="petrocontour-smoke-") as directory:
             work = Path(directory)
+            # The installer must include the Excel reader, template and Qt SVG renderer.
+            from .table_input import read_tables
+            tables = window.open_tables()
+            tables.example()
+            if (not tables.report or tables.report.total.count != 240 or tables.report.area_mm2 != 4
+                    or len(tables.report.field_curves) != 2 or tables.output_view.grab().isNull()):
+                return 28
+            tables.save_to(work / "测量表结果")
+            if (not tables.output_path or not (tables.output_path / "粒度频率分布.png").is_file()
+                    or len(read_tables(tables.output_path / "csd_by_field.csv")) != 2):
+                return 29
+            tables.close()
             project_file = work / "岩相项目.pcproj"
             save_project(project_file, window.project)
             restored = load_project(project_file)

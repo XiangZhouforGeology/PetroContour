@@ -131,7 +131,7 @@ VSVersionInfo(
     foreach ($dependency in @(
         "PySide6", "PySide6-Essentials", "PySide6-Addons", "shiboken6", "Pillow", "numpy", "PyInstaller",
         "matplotlib", "contourpy", "cycler", "fonttools", "kiwisolver", "packaging", "pyparsing",
-        "python-dateutil", "six", "openpyxl", "et-xmlfile"
+        "python-dateutil", "six", "openpyxl", "et-xmlfile", "xlrd"
     )) {
         if ($dependency.ToLowerInvariant() -in $packageNames) {
             $packageArgs += @("--copy-metadata", $dependency)

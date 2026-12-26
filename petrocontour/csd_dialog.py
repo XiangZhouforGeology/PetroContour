@@ -189,6 +189,9 @@ class CsdDialog(SurfaceDialog):
         self.table_form.addRow("面积单位", self.area_unit)
         self.table_form.addRow("区域汇总表", self._browse_row(self.summary, self._choose_summary))
         self.table_form.addRow("CSD 数据组", self.dataset)
+        self.tables_button = QPushButton("多表合并、匹配列或仅绘制二维图…")
+        self.tables_button.clicked.connect(self._tables)
+        self.table_form.addRow("", self.tables_button)
 
         self.kind_hint = _subtle("")
         settings.addWidget(self.kind_hint)
@@ -264,6 +267,17 @@ class CsdDialog(SurfaceDialog):
         row.addWidget(browse)
         return row
 
+    def _tables(self):
+        from .table_dialog import TableDialog
+        from .table_input import FORMATS
+
+        dialog = TableDialog(self)
+        source = Path(self.source.text().strip())
+        if source.is_file() and source.suffix.lower() in FORMATS:
+            dialog.read_files([source])
+        dialog.exec()
+        dialog.deleteLater()
+
     def _choose_source(self):
         chosen, _ = QFileDialog.getOpenFileName(self, "选择输入", self.source.text(), _FILE_FILTER)
         if chosen:
@@ -325,6 +339,7 @@ class CsdDialog(SurfaceDialog):
         self.table_form.setRowVisible(0, kind != "mask")
         self.table_form.setRowVisible(3, kind == "table")
         self.table_form.setRowVisible(4, kind == "csd")
+        self.table_form.setRowVisible(5, kind == "table")
         self.kind_hint.setText({
             "image": "原图在工作台分割与复核。若输入的是分割图，请在上方选择二值或标签掩膜。",
             "mask": "例如 100 个像素代表 0.1 mm，每像素填 0.001。要叠加原图复核，请在工程内导入掩膜。",

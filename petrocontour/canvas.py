@@ -198,6 +198,7 @@ class AnnotationCanvas(QWidget):
     cursor_changed = Signal(object)
     image_open_requested = Signal()
     image_file_dropped = Signal(str)
+    tables_dropped = Signal(list)
     drawing_cancelled = Signal()
 
     area_requested = Signal(int)
@@ -798,7 +799,7 @@ class AnnotationCanvas(QWidget):
         painter.setFont(font)
         painter.setPen(tone(self, "muted"))
         painter.drawText(QRectF(0, mid.y() + 16, self.width(), 24), Qt.AlignmentFlag.AlignCenter,
-                         "拖入照片，在原图旁创建或继续工程")
+                         "拖入照片继续工程，或拖入测量表作图")
 
         self._open_button = QRectF(mid.x() - 52, mid.y() + 57, 104, 34)
         painter.setBrush(tone(self, "pressed" if self._open_button_pressed else "action"))
@@ -1319,7 +1320,13 @@ class AnnotationCanvas(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
-        source = next((url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()), "")
-        if source:
-            self.image_file_dropped.emit(source)
+        from pathlib import Path
+        from .table_input import FORMATS
+
+        files = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if files:
+            if all(Path(file).suffix.casefold() in FORMATS for file in files):
+                self.tables_dropped.emit(files)
+            else:
+                self.image_file_dropped.emit(files[0])
             event.acceptProposedAction()

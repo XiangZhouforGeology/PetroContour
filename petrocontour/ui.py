@@ -348,6 +348,9 @@ class MainWindow(
         layout.addLayout(history)
         layout.addStretch(1)
         layout.addWidget(frame("rule"))
+        self.table_button = button("测量表作图…", self.open_tables, "vectorLink",
+                                   "导入一张或多张逐颗测量表，查看粒度分布与 CSD，无需原图")
+        layout.addWidget(self.table_button)
         layout.addWidget(button("独立文件分析…", self.open_csd, tip="直接分析已有 ImageJ 测量表、标签图和 CSD 文件"))
         layout.addWidget(button("打开练习工程 ↗", self.open_example, tip="新窗口打开橄榄玄武岩薄片 · 保留当前工程"))
         rail = QScrollArea(objectName="workflowScroll")
@@ -389,6 +392,7 @@ class MainWindow(
         self.canvas.cursor_changed.connect(self._cursor)
         self.canvas.image_open_requested.connect(self.choose_image)
         self.canvas.image_file_dropped.connect(lambda path: self._open_photo(Path(path)))
+        self.canvas.tables_dropped.connect(self.open_tables)
         self.canvas.polygon_drawn.connect(self._accept_polygon)
         self.canvas.polygon_edited.connect(self._edit_polygon)
         self.canvas.ring_edited.connect(self._edit_ring)
@@ -413,6 +417,11 @@ class MainWindow(
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
+        layout.addWidget(label("已有颗粒测量表", "section"))
+        layout.addWidget(label("导入 Excel 或 ImageJ 数据，合并视野、绘制粒度分布和 CSD。无需原图。", "welcome", True))
+        self.welcome_tables = button("导入测量表并作图", self.open_tables, "primary")
+        layout.addWidget(self.welcome_tables)
+        layout.addWidget(frame("rule"))
         layout.addWidget(label("先用薄片练习", "section"))
         preview = label("")
         # Decode at thumbnail size. QPixmap(filename) also keeps the full
@@ -426,7 +435,7 @@ class MainWindow(
         layout.addWidget(preview)
         layout.addWidget(label("NJU-094    橄榄玄武岩    ·    正交偏光", "fileTitle"))
         layout.addWidget(label("选取 4 个截面练习描边。点“偏光对照”比较同一颗粒在三张照片中的边界。", "welcome", True))
-        layout.addWidget(button("在新窗口打开练习工程", self.open_example, "primary"))
+        layout.addWidget(button("在新窗口打开练习工程", self.open_example))
         layout.addWidget(frame("rule"))
         layout.addWidget(label("常见问题", "section"))
         for question, topic in (
@@ -624,6 +633,19 @@ class MainWindow(
         if dialog.exec() != QDialog.DialogCode.Accepted and dialog.exported_path:
             self.notice(f"灰度掩膜已导出：{dialog.exported_path.name}")
         dialog.deleteLater()
+
+    def open_tables(self, paths=None):
+        from .table_dialog import TableDialog
+
+        if getattr(self, "_table_dialog", None) is None:
+            self._table_dialog = TableDialog(self)
+        dialog = self._table_dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        if paths:
+            dialog.read_files(paths)
+        return dialog
 
     def open_csd(self):
         from .csd_dialog import CsdDialog
@@ -1428,6 +1450,8 @@ class MainWindow(
         if self._allow_replace():
             if getattr(self, "_guide", None):
                 self._guide.close()
+            if getattr(self, "_table_dialog", None):
+                self._table_dialog.close()
             event.accept()
         else:
             event.ignore()

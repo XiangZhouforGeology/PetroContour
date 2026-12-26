@@ -66,7 +66,7 @@ _UNIT_NAMES = {
 _LENGTH_TO_MM = {"m": 1000.0, "cm": 10.0, "mm": 1.0, "um": 0.001, "nm": 0.000001}
 _EXCLUDED = {"edge", "pending", "outside", "empty"}
 _SUMMARY_NAMES = ("区域汇总.csv", "summary.csv")
-_MEASUREMENT_NAMES = ("颗粒测量.csv", "grains.csv")
+_MEASUREMENT_NAMES = ("颗粒测量.csv", "grains.csv", "measurements.csv")
 
 
 def _positive(value: object, field: str) -> float:
@@ -253,6 +253,11 @@ def load_table(
                                   area_unit or area_row.get("unit") or length_unit)
     elif area_row.get("effective_area_mm2"):
         analyzed_area = _area_mm2(area_row["effective_area_mm2"], "mm")
+    elif "effective_area_mm2" in fields:
+        areas = {_area_mm2(row["effective_area_mm2"], "mm") for row in rows if row["effective_area_mm2"]}
+        if len(areas) != 1:
+            raise ValueError("The table must specify one shared effective area or an explicit total area.")
+        analyzed_area = areas.pop()
     else:
         raise ValueError("Supply the effective measured ROI area or its regional summary. Particle Total Area is not the ROI area.")
 
