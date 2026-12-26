@@ -7,5 +7,7 @@ __pycache__/
 .pytest_cache/
 .coverage
 *.spec
+*.pyd
+*.so
 *.user
 test-results/

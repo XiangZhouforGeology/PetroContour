@@ -36,8 +36,9 @@ class SegmentationConfig:
     min_area_px: int = 20
     max_area_px: int | None = None
     median_kernel: int = 1
-    max_spans: int = 600_000
-    max_grains: int = 20_000
+    # Optional caller-supplied guards. Never change the physical inclusion rule to fit them.
+    max_spans: int | None = None
+    max_grains: int | None = None
 
     def __post_init__(self) -> None:
         if self.method not in ("bright", "dark", "warm"):
@@ -50,7 +51,7 @@ class SegmentationConfig:
             raise ValueError("Maximum component area must be at least the minimum area.")
         if not _integer(self.median_kernel, 1, 7) or self.median_kernel % 2 == 0:
             raise ValueError("The median kernel must be 1, 3, 5, or 7 pixels.")
-        if not _integer(self.max_spans, 1) or not _integer(self.max_grains, 1):
+        if any(v is not None and not _integer(v, 1) for v in (self.max_spans, self.max_grains)):
             raise ValueError("The segmentation resource limits must be positive integers.")
 
 
@@ -110,7 +111,7 @@ def _threshold_strip(score: Image.Image, config: SegmentationConfig) -> np.ndarr
 
 def _threshold_roi(
     image: Image.Image, x: int, y: int, allowed: np.ndarray, config: SegmentationConfig,
-    *, streaming: bool = False,
+    *, streaming: bool = False, progress=None,
 ) -> int:
     """Threshold in strips to avoid allocating a full-resolution RGB copy."""
     height, width = allowed.shape
@@ -118,6 +119,8 @@ def _threshold_roi(
     left, right = max(0, x - feather), min(image.width, x + width + feather)
     spans = 0
     for start in range(0, height, 256):
+        if progress:
+            progress("提取前景", start, height)
         stop = min(start + 256, height)
         top, bottom = max(0, y + start - feather), min(image.height, y + stop + feather)
         score = _score(image.crop((left, top, right, bottom)), config.method)
@@ -129,7 +132,7 @@ def _threshold_roi(
         part &= pixels
         spans += int(np.count_nonzero(part[:, 0]))
         spans += int(np.count_nonzero(part[:, 1:] & ~part[:, :-1]))
-        if not streaming and spans > config.max_spans:
+        if not streaming and config.max_spans is not None and spans > config.max_spans:
             raise SegmentationLimitError(
                 f"The threshold mask exceeded {config.max_spans:,} foreground spans. "
                 "Adjust the threshold, median filter or analysis region, or change the explicit limit.",
@@ -183,7 +186,7 @@ def segment_grains(
             rejected_large += 1
         else:
             accepted.append((count, runs))
-    if len(accepted) > config.max_grains:
+    if config.max_grains is not None and len(accepted) > config.max_grains:
         raise SegmentationLimitError(
             f"The threshold mask produced {len(accepted):,} eligible objects, exceeding the "
             f"explicit limit of {config.max_grains:,}. Review the threshold, component area or limit.",

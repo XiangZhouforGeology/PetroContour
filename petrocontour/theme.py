@@ -11,8 +11,8 @@ DEFAULT = "porcelain"
 _FIELDS = "name bg panel field ink muted border edge soft hover accent action pressed on_action warning track".split()
 THEMES = {
     key: dict(zip(_FIELDS, values.split(), strict=True)) for key, values in {
-        "porcelain": ("岩白蓝 #edf1f7 #ffffff #f7f9fc #182743 #556580 #dbe2ed #bbc8da "
-                      "#eaf1ff #dee9ff #214fc4 #275cd7 #1946b4 #ffffff #a04b14 #b3bfd1"),
+        "porcelain": ("岩白蓝 #f6f8fc #ffffff #eff3f9 #192438 #60708a #e1e7ef #c7d2e1 "
+                      "#e6f0ff #d7e8ff #145bc8 #146fea #105ac6 #ffffff #a04b14 #b4c2d5"),
         "slate": ("深空蓝 #111520 #1b2130 #151b28 #eef2ff #a9b7cf #303c52 #44516b "
                   "#253656 #31456a #93baff #94baff #b1cfff #111c36 #ffba74 #536482"),
         "sand": ("砂岩棕 #f2ede7 #fffdf9 #faf6f0 #382b24 #766156 #e6d9cd #cfb9a7 "
@@ -62,6 +62,26 @@ QMenu::item:selected { background: $soft; color: $accent; }
 QMenu::item:disabled { color: $muted; }
 QMenu::separator { height: 1px; background: $border; margin: 4px 5px; }
 QFrame#header { background: $panel; border-bottom: 1px solid $border; }
+QFrame#navigation { background: $field; border-right: 1px solid $border; border-bottom-left-radius: 14px; }
+QLabel#navTitle { color: $muted; padding: 11px 9px 4px; font-size: 12px; font-weight: 600; }
+QLabel#breadcrumb { color: $ink; font-weight: 600; font-size: 14px; padding-left: 8px; }
+QLabel#pageTitle { color: $ink; font-size: 19px; font-weight: 700; }
+QLabel#pageHint { color: $muted; font-size: 12px; }
+QLabel#bannerTitle { background: transparent; color: white; font-size: 29px; font-weight: 700; }
+QLabel#bannerLabel { background: transparent; color: #badcff; font-size: 12px; font-weight: 600; }
+QLabel#bannerText { background: transparent; color: #deedff; font-size: 14px; }
+QLabel#bannerCaption { background: rgba(4,19,48,135); border-radius: 5px; padding: 4px 10px;
+  color: #f2f7ff; font-size: 11px; }
+QPushButton#startPhoto, QPushButton#startExample { padding: 5px 18px; color: #132845; background: white;
+  border: 1px solid white; font-size: 13px; border-radius: 18px; font-weight: 600; }
+QPushButton#startExample { background: rgba(42,83,142,110); border: 1px solid #7999c6; color: white; }
+QPushButton#startPhoto:hover, QPushButton#startPhoto:focus { background: #e2edff; }
+QPushButton#startExample:hover, QPushButton#startExample:focus { background: #28548e; }
+QLineEdit#commandInput { padding: 9px; font-size: 15px; background: $panel; border: 1px solid $border; }
+QListWidget#commands::item { padding: 9px; font-size: 13px; }
+QFrame#activity { background: $panel; border: 1px solid $border; border-radius: 8px; }
+QProgressBar#taskBar { min-height: 6px; max-height: 6px; background: $soft; border: none; border-radius: 3px; }
+QProgressBar#taskBar::chunk { background: $action; border-radius: 3px; }
 QFrame#dialogBar { background: transparent; }
 QDialog { border: 1px solid $edge; }
 SurfaceDialog { background: transparent; border: none; }
@@ -97,6 +117,9 @@ QPushButton:disabled, QToolButton#moreTools:disabled { background: $field; color
 QPushButton#primary { background: $action; color: $on_action; border-color: $action; font-weight: 700; }
 QPushButton#primary:hover, QPushButton#primary:focus { background: $pressed; border-color: $pressed; }
 QPushButton#primary:disabled { background: $field; border-color: $border; color: $muted; }
+QPushButton#inspectorTab { padding: 3px 6px; background: $field; color: $muted; border: 1px solid $field; }
+QPushButton#inspectorTab:checked { background: $soft; color: $accent; border-color: $soft; font-weight: 700; }
+QPushButton#inspectorTab:hover, QPushButton#inspectorTab:focus { border-color: $accent; }
 QPushButton#tool { text-align: left; padding-left: 10px; background: $field; border-color: $border; }
 QPushButton#tool:hover { background: $soft; border-color: $accent; }
 QPushButton#tool:checked { background: $soft; border-color: $accent; color: $accent; font-weight: 700; }

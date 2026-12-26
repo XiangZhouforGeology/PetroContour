@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 
 from petrocontour import __version__
 from petrocontour.analysis_session import compute_results
-from petrocontour.core import Calibration
+from petrocontour.core import Calibration, ReviewCache, analyze
 from petrocontour.project import Project, ResultOptions, save_project
 from petrocontour.project_output import open_photo_project
 from petrocontour.segmentation import apply_segmentation, segment_photo
@@ -35,8 +35,13 @@ def check(task):
             image = ImageOps.exif_transpose(original).convert("RGB")
         project = Project(Path(row["file_in_zip"]), row["sha256"], image.size, dimensions, orientation,
                           calibration=Calibration(1, 1, "µm"))
-        updated = apply_segmentation(project, *segment_photo(image, None))
-        result = compute_results(updated, image.size)
+        contours, settings = segment_photo(image, None)
+        updated = apply_segmentation(project, contours, settings)
+        cache = ReviewCache()
+        cache.seed(contours)
+        result = compute_results(updated, image.size, cache=cache)
+        if result.analysis != analyze(*image.size, updated.grains, calibration=project.calibration, include_pending=True):
+            raise AssertionError("Accelerated measurements differ from independent pixel replay")
         count = result.analysis.summary.complete_count
         case.update(complete=count, all=len(updated.grains), threshold=updated.segmentation["threshold"])
         if (not count or sum(r["observed_count"] for r in result.rows) != count
@@ -90,7 +95,7 @@ def main():
     failures = sum(c["status"] != "pass" for c in cases)
     report = {"version": __version__, "photos": len(rows), "slides": len(set(c["slide"] for c in cases)),
               "passed": len(rows) - failures, "failed": failures,
-              "scope": "Full-frame Otsu, CSD counts, aspect frequencies, sibling project creation, "
+              "scope": "Full-frame Otsu, cached versus full pixel replay, CSD counts, aspect frequencies, sibling project creation, "
                        "reopening the original photograph and confirmed-only recomputation. "
                        "Synthetic 1 um/px scale. No expert segmentation or mineral identification accuracy claim.",
               "cases": cases}

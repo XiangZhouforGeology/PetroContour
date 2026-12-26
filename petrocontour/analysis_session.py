@@ -88,11 +88,13 @@ def _size_groups(measurements, scale):
 
 
 def compute_results(project, size, *, cache=None, bootstrap=256):
+    from .progress import report
     project = replace(project, grains=list(project.grains))
     grains = scoped_grains(project)
     if not grains:
         raise ValueError("当前范围没有颗粒。请选择有颗粒的类别，或取消“仅已确认”。")
     analysis = measure(grains, size, project.roi, project.calibration, cache=cache)
+    report("统计颗粒分布")
     summary = analysis.summary
     unreviewed = sum(not g.confirmed for g in grains)
     options = project.options
@@ -128,6 +130,7 @@ def compute_results(project, size, *, cache=None, bootstrap=256):
         note = "尚未标定。可查看像素测量和轴比，请返回原图标定实际长度后计算 CSD。"
     else:
         try:
+            report("计算晶体粒度分布")
             data = from_analysis(analysis, name=project.specimen or project.image_path.stem)
             data = replace(data, source=project.image_path.name, warnings=())
             if options.edges:

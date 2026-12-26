@@ -27,6 +27,8 @@ jobs:
           cache-dependency-path: 'requirements*.txt'
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Compile raster accelerator
+        run: python scripts/build_native.py
       - name: Configure the ImageJ parity fixture
         shell: pwsh
         run: |

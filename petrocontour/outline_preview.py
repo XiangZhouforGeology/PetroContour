@@ -74,12 +74,16 @@ class OutlinePreview(SurfaceDialog):
 
     def refresh(self):
         self.delay.stop()
+        self.prepared = None
         try:
             self.items, text = self.calculate()
         except (ValueError, RuntimeError, OverflowError) as error:
             self.items, text = [], str(error)
         self.status.setText(text)
         self.apply.setEnabled(bool(self.items))
+        if self.prepared is not None:
+            self.preview.set_annotations(None, (), prepared=self.prepared)
+            return
         self.preview.set_annotations(None, [(i, p.points, p.rings[1:]) for i, (_, p) in enumerate(self.items)])
         self.preview.set_colors({i: PALETTE[i % len(PALETTE)] for i in range(len(self.items))})
 

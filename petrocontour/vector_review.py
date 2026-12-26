@@ -80,14 +80,34 @@ class VectorDialog(OutlinePreview):
 
     def center(self):
         x, y = self.owner.canvas.view_position().center
-        coords = [point for _, polygon in self.vectors.items for point in polygon.exterior_points]
-        xx, yy = zip(*coords)
+        left = top = float("inf")
+        right = bottom = -float("inf")
+        for _, polygon in self.vectors.items:
+            xx, yy = zip(*polygon.exterior_points)
+            left, top = min(left, min(xx)), min(top, min(yy))
+            right, bottom = max(right, max(xx)), max(bottom, max(yy))
         s = self.scale.value()
-        self._set(s, x - (min(xx)+max(xx))*s/2, y - (min(yy)+max(yy))*s/2)
+        self._set(s, x - (left+right)*s/2, y - (top+bottom)*s/2)
 
     def calculate(self):
-        items = position_vectors(self.vectors, self.size_px, self.scale.value(),
-                                 (self.dx.value(), self.dy.value()), self.category.currentData())
+        args = self.vectors, self.size_px, self.scale.value(), (self.dx.value(), self.dy.value()), self.category.currentData()
+        if len(self.vectors.items) >= 512:
+            from .canvas import prepare_paths
+            from .core import Grain
+            from .workbench import run_task
+
+            def prepare():
+                items = position_vectors(*args)
+                grains = [Grain(str(i), p, False, category=name) for i, (name, p) in enumerate(items)]
+                return items, prepare_paths(grains, args[1])
+
+            result = run_task(self if self.isVisible() else self.owner, "正在生成轮廓预览…", prepare,
+                              cancellable=True, error_title=None)
+            if result is None:
+                return [], "已取消预览。调整位置后可重试。"
+            items, self.prepared = result
+        else:
+            items = position_vectors(*args)
         text = f"新增 {len(items)} 颗 · 待复核"
         if self.vectors.open_paths or self.vectors.ignored:
             text += f"\n已跳过开放路径 {self.vectors.open_paths} 条，其他对象 {self.vectors.ignored} 个。"
@@ -127,7 +147,15 @@ class VectorReviewMixin:
             return
         keys = {*self._selected_review_ids(), self.selection}
         grains = [g for g in self.project.grains if g.id in keys]
-        data = contour_svg(grains, self.photo.image.size)
+        size = self.photo.image.size
+        if len(grains) >= 512:
+            from .workbench import run_task
+
+            data = run_task(self, "正在生成 SVG 轮廓…", lambda: contour_svg(grains, size), cancellable=True)
+            if data is None:
+                return
+        else:
+            data = contour_svg(grains, size)
         mime = QMimeData()
         mime.setData("image/svg+xml", data)
         mime.setText(data.decode("utf-8"))
@@ -136,7 +164,16 @@ class VectorReviewMixin:
 
     def _receive_vectors(self, read):
         try:
-            vectors = read_vectors(read())
+            from .workbench import run_task
+
+            data = read()
+            if len(data) > 1024 * 1024:
+                vectors = run_task(self, "正在读取矢量轮廓…", lambda: read_vectors(data),
+                                   cancellable=True, error_title=None)
+                if vectors is None:
+                    return
+            else:
+                vectors = read_vectors(data)
         except (ValueError, OSError, RuntimeError) as error:
             self.fail("无法导入矢量轮廓", error)
             return
@@ -147,9 +184,9 @@ class VectorReviewMixin:
             self._reset_filters()
             self.set_mode("select")
             self.selection = added[0]
-            self._refresh_annotations()
-            self.update_timer.stop()
-            self.recalculate()
+            if not self._refresh_annotations():
+                self.update_timer.stop()
+                self.recalculate()
             if self._review_scope_ids is not None and not self._review_scope_ids.issuperset(added):
                 self._switch_area(None)
             self._select(added[0])

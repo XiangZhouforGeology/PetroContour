@@ -26,6 +26,7 @@ class _Snapshot:
 class _Revision:
     title: str
     snapshot: _Snapshot
+    changed_id: str | None = None
 
 
 class ReviewHistoryMixin:
@@ -34,11 +35,11 @@ class ReviewHistoryMixin:
         return _Snapshot(p.roi, tuple(p.grains), p.calibration, p.calibration_line, p.next_id, self.selection,
                          p.options, p.segmentation, p.review_areas)
 
-    def _record_revision(self, title="修改轮廓或分析设置", *, analysis_changed=True):
+    def _record_revision(self, title="修改轮廓或分析设置", *, analysis_changed=True, changed_id=None):
         if analysis_changed:
             self._last_result = None
             self._update_result_state()
-        self.history.append(_Revision(title, self._snapshot()))
+        self.history.append(_Revision(title, self._snapshot(), changed_id))
         del self.history[:-40]
         self.redo_history.clear()
         self.dirty = True
@@ -63,15 +64,20 @@ class ReviewHistoryMixin:
         if not self.project or not 1 <= count <= len(source):
             return
         areas = self.project.review_areas
+        i = self._grain_position(source[-1].changed_id) if count == 1 and source[-1].changed_id else None
+        if i is not None:
+            before = self.project.grains[i]
         for _ in range(count):
             revision = source.pop()
-            target.append(_Revision(revision.title, self._snapshot()))
+            target.append(_Revision(revision.title, self._snapshot(), revision.changed_id))
             self._restore_snapshot(revision.snapshot)
         self.dirty = True
         self._title()
         self.set_mode("select")
-        self._refresh_annotations()
-        if areas.active != self.project.review_areas.active or areas.regions != self.project.review_areas.regions:
+        changed_area = areas.active != self.project.review_areas.active or areas.regions != self.project.review_areas.regions
+        if changed_area or i is None or not self._revise_one(i, before):
+            self._refresh_annotations()
+        if changed_area:
             self._reset_filters()
             self.update_timer.stop()
             self.recalculate()

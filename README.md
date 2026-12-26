@@ -2,15 +2,25 @@
 
 PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量工作台。软件可将岩相照片、颗粒掩膜或已有测量换算到同一物理尺度，导出晶体粒度分布（CSD）分箱表和矢量曲线。
 
-**已有其他软件测出的粒度数据？** 在欢迎页点 **导入测量表并作图**。可直接粘贴 Excel 单元格，或勾选多个文件和工作表合并计算。单列粒径即可画直方图和累计曲线，有完整长短轴、标尺和有效分析面积时还可计算三维 CSD。无需原图。点击 **试算两张示例表** 即可体验。[操作指南](docs/TABLES.md) · [下载 Excel 示例](petrocontour/assets/measurement-demo.xlsx)
+[下载 Windows x64 安装包](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) · [安装与签名说明](docs/WINDOWS.md) · [操作指南](docs/WORKFLOW.md) · [测试与复核](docs/VALIDATION.md)
 
-第一次使用可在欢迎页打开[橄榄玄武岩练习工程](docs/PRACTICE.md)。选中颗粒，点右侧 **偏光对照**，隐藏或显示轮廓，比较同一截面在三张照片中的外缘与内部裂隙。练习只圈出 4 个截面，统计仅供演示。
+![工作台中的图像工程、测量表作图与操作示例](docs/images/workbench-v030.png)
+
+**已有其他软件测出的粒度数据？** 在工作台点 **测量表作图**。可直接粘贴 Excel 单元格，或勾选多个文件和工作表合并计算。单列粒径即可画直方图和累计曲线，有完整长短轴、标尺和有效分析面积时还可计算三维 CSD。无需原图。点击 **试算两张示例表** 即可体验。[操作指南](docs/TABLES.md) · [下载 Excel 示例](petrocontour/assets/measurement-demo.xlsx)
+
+第一次使用可在工作台打开[橄榄玄武岩练习工程](docs/PRACTICE.md)。选中颗粒，点右侧 **偏光对照**，隐藏或显示轮廓，比较同一截面在三张照片中的外缘与内部裂隙。练习只圈出 4 个截面，统计仅供演示。
 
 点各步骤旁的 **看示例** 或按 **F1**，对照标定、取样、细分和重算前后的图解。日常工作可直接拖入原图，软件在旁边建立同名 `.pcproj`。再次打开该原图，会继续上次保存的工程。
 
 大图可[分区复核](docs/PARTICLE-REVIEW.md)。分割后按 **B** 拖框，点 **确认并继续** 逐颗检查。点 **全图** 看各区进度，或点 **下一块** 跳到还有待复核颗粒的区域。**Ctrl+S** 保存各区位置和修订记录。分区不改变有效分析面积或 CSD 范围。
 
-[下载 Windows x64 安装包](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) · [安装与签名说明](docs/WINDOWS.md) · [测试与复核](docs/VALIDATION.md)
+**v0.3.0** 取消默认的 20,000 个轮廓与 600,000 段水平前景限制。自动分割始终使用 20 px² 最小面积，手动模式沿用指定值。大型工程受可用内存和轮廓复杂度影响。升级后原工程保留上次保存的分割。如需按新规则重新分割，建议先另存工程，防止替换已有复核。详见[架构与计算一致性](docs/ARCHITECTURE.md)。
+
+![练习工程中的分割叠加、单颗详情和复核队列](docs/images/review-v030.png)
+
+两张界面截图中的原始薄片图来自赖文等的[南京大学岩石教学薄片显微图像数据集](https://doi.org/10.11922/sciencedb.j00001.00097)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。工作台包含裁切与渐变遮罩，练习轮廓由 PetroContour 标绘。[来源与说明](docs/PRACTICE.md)
+
+在 **复核队列** 与 **统计概况** 之间切换，可核对逐颗测量和整个工程的分布。**Ctrl+K** 输入颗粒编号或搜索操作，**F4 / F8** 收放左右面板，**F11** 进入或退出专注复核。大图分割期间可以浏览原图、切换视野或取消任务。
 
 导图前可预选矿物和观测方式。点 **多选** 同时选择多种矿物或元素，点列表行末 **ⓘ** 查看[镜下特征与多矿物取样说明](docs/MINERALS.md)。新建工程会带入预选值，已有工程沿用保存的记录。
 
@@ -65,11 +75,12 @@ PetroContour 是面向岩石学和地质研究者的 Windows 二维颗粒测量�
 
 ## 开发与复现
 
-Windows 10/11 x64，Python 3.12，PowerShell。
+Windows 10/11 x64，Python 3.12，PowerShell。编译加速模块需安装 Visual Studio Build Tools，选择 C++ 桌面开发、MSVC x64 工具链与 Windows SDK。源码可跳过编译步骤运行 Python 参考实现，正式安装包包含编译好的模块。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe scripts\build_native.py
 .\.venv\Scripts\python.exe run_petrocontour.py --demo
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe run_petrocontour.py --smoke

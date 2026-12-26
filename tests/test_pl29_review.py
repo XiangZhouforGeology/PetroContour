@@ -256,12 +256,12 @@ def test_pl29_raw_full_frame_automatic_is_separate_from_reviewed_csd():
     assert image.size == (5690, 10086)
     outlines, settings = segment_photo(image, None)
     assert settings["raw_spans"] == 1_449_274
-    assert (settings["threshold"], settings["min_area_px"]) == (90, 61)
-    assert settings["excluded_by_capacity"] == 46_771
-    assert len(outlines) == 19_624
+    assert (settings["threshold"], settings["min_area_px"]) == (90, 20)
+    assert "excluded_by_capacity" not in settings
+    assert len(outlines) == settings["retained_count"] == 66_395
     project = apply_segmentation(Project(path, reference.sha256, image.size), outlines, settings)
     result = compute_results(project, image.size)
-    assert result.analysis.summary.target_area == 3_786_057
+    assert result.analysis.summary.target_area == 5_336_246
     assert result.metadata["pending_in_scope"] == len(outlines)
     assert "尚未标定" in result.note and not result.rows
     assert len(reference.grains) == 761

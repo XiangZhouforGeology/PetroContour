@@ -60,6 +60,10 @@ def main(argv=None):
     window.show()
     if args.smoke:
         from PySide6.QtTest import QTest
+        if getattr(sys, "frozen", False):
+            from .raster import accelerator
+            if accelerator is None:
+                return 28
 
         for field, name in ((window.target, "斜长石"), (window.illumination, "单偏光（PPL）")):
             row = field.findText(name)
@@ -239,6 +243,26 @@ def main(argv=None):
             for asset in ("chevron.svg", "up.svg", "checked.svg"):
                 if QPixmap(str(Path(__file__).with_name("assets") / asset)).isNull():
                     return 19
+            # Exercise the actual packaged pipeline past the old 20,000 cap,
+            # including the lazy measurement module and an incremental edit.
+            import numpy as np
+            tile = np.zeros((8, 8), dtype=np.uint8)
+            tile[1:6, 1:6] = 255
+            dense = work / "dense.png"
+            Image.fromarray(np.tile(tile, (142, 142))).save(dense)
+            frame = open_image(dense)
+            window._activate(frame, Project(dense, image_size=frame.image.size))
+            if not window._automatic() or len(window.project.grains) != 142**2:
+                return 31
+            if window._measured.summary.target_area != 21*142**2:
+                return 32
+            window.locate_grain("G20164")
+            window.confirm_selected()
+            if window.analysis.summary.complete_count != 1 or window.canvas.grab().isNull():
+                return 33
+            window.undo()
+            if window.analysis.summary.pending_count != 142**2:
+                return 34
             window.dirty = False
         window.close()
         return 0

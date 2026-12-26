@@ -317,16 +317,23 @@ def test_streamed_components_match_four_connected_pixel_flood_fill():
             assert region == {(y, x) for y, left, right in runs for x in range(left, right)}
 
 
-def test_auto_capacity_cutoff_keeps_ties_together_and_report_replays(tmp_path, monkeypatch):
+def test_no_implicit_area_change_and_legacy_report_replays(tmp_path, monkeypatch):
     from petrocontour import segmentation
 
     image = Image.new("L", (60, 42))
     for x, y, size in [(2, 3, 8), (15, 3, 5), (31, 3, 5), (3, 22, 12)]:
         image.paste(220, (x, y, x + size, y + size))
     config = SegmentationConfig("bright", 100, 20, max_grains=3)
-    monkeypatch.setattr(segmentation, "automatic_config", lambda *_: config)
     outlines, settings = segment_photo(image, None)
-    assert len(outlines) == 2
+    assert len(outlines) == 4 and settings["min_area_px"] == 20
+    assert "excluded_by_capacity" not in settings
+    monkeypatch.setattr(segmentation, "automatic_config", lambda *_: config)
+    with pytest.raises(ValueError, match="未更改"):
+        segment_photo(image, None)
+    # Old projects must retain the recorded effective threshold and warning.
+    outlines, settings = segment_photo(image, None, replace(config, min_area_px=26))
+    settings.update(source="otsu", excluded_by_capacity=2, initial_min_area_px=20)
+    del settings["retained_count"]
     assert [pixel_area(poly, *image.size) for _, poly in outlines] == [64, 144]
     assert settings["excluded_by_capacity"] == 2 and settings["initial_min_area_px"] == 20
     assert settings["min_area_px"] == 26

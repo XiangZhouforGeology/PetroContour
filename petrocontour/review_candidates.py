@@ -9,6 +9,7 @@ from typing import Iterable
 import numpy as np
 
 from .core import Grain, Polygon, _mask
+from .progress import report
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,14 @@ class _Footprint:
 
 
 def _footprint(polygon: Polygon, width: int, height: int) -> _Footprint:
+    from .raster import accelerator
+
+    if accelerator is not None and not polygon.holes and not polygon.islands:
+        local = accelerator.orthogonal(polygon.points, width, height, 1048576)
+        if local is not None:
+            x, y, w, data = local
+            pixels = np.frombuffer(data, dtype=bool).reshape(-1, w)
+            return _Footprint(x, y, pixels, int(np.count_nonzero(pixels)))
     x, y, pixels = _mask(polygon, width, height)
     return _Footprint(x, y, pixels, int(np.count_nonzero(pixels)))
 
@@ -139,7 +148,9 @@ def plan_candidates(
     current = tuple(existing)
     retained = tuple(grain for grain in current if keep_pending or grain.confirmed)
     locations = _SpatialIndex()
-    for grain in retained:
+    for i, grain in enumerate(retained):
+        if i % 512 == 0:
+            report("索引现有轮廓", i, len(retained))
         footprint = _footprint(grain.polygon, width, height)
         if footprint.area:
             locations.add(footprint)
@@ -147,6 +158,8 @@ def plan_candidates(
     additions = []
     skips = []
     for index, candidate in enumerate(candidates):
+        if index % 512 == 0:
+            report("核对重复范围", index, len(candidates) if hasattr(candidates, "__len__") else 0)
         footprint = _footprint(candidate, width, height)
         if not footprint.area:
             skips.append(CandidateSkip(index, "empty"))
@@ -158,3 +171,16 @@ def plan_candidates(
         additions.append(candidate)
         locations.add(footprint)
     return CandidatePlan(retained, tuple(additions), tuple(skips), len(current) - len(retained))
+
+
+def candidates_in_group(polygons, state):
+    """Classify whole proposals by the same centre and precedence as reviewed grains."""
+    if state.active is None:
+        return polygons
+    centers = {}
+    for i, polygon in enumerate(polygons):
+        if i % 1024 == 0:
+            report("核对复核区", i, len(polygons))
+        xs, ys = zip(*polygon.exterior_points)
+        centers[i] = ((min(xs)+max(xs))/2, (min(ys)+max(ys))/2)
+    return [polygons[i] for i in state.partition(centers)[state.active]]

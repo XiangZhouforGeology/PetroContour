@@ -1,9 +1,10 @@
+from bisect import bisect_left, insort
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QSignalBlocker, QTimer
-from PySide6.QtGui import QAction, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
@@ -16,6 +17,8 @@ from .canvas import AnnotationCanvas, PreparedPaths, prepare_paths, prepare_prev
 from .core import Calibration, Photo, Polygon, ReviewCache, analyze, open_image, suggest_grains
 from .project_output import colors_for, open_photo_project
 from .workbench import WorkbenchMixin, run_task
+from .tasks import TaskRunner
+from .desktop import DesktopMixin, FindButton, ToolLink
 from .vector_review import VectorReviewMixin
 from .minerals import choose_targets, mineral_picker
 from .mineral_notes import OBSERVATION_NOTES
@@ -27,7 +30,7 @@ from .review_edit import ReviewEditMixin
 from .review_export import ReviewExportMixin
 from .review_history import ReviewHistoryMixin
 from .review_marks import ReviewMarksMixin
-from .review_queue import ReviewQueueMixin
+from .review_queue import PreparedReview, ReviewQueueMixin, prepare_review
 from .review_view import ReviewViewMixin
 from .area_review import AreaReviewMixin
 from .theme import current_theme, remember_theme, stylesheet, tone
@@ -52,6 +55,7 @@ class _PreparedPhoto:
     preview: object
     paths: PreparedPaths
     cache: ReviewCache
+    review: PreparedReview | None
 
 
 def _prepare_photo(photo: Photo, project: Project) -> _PreparedPhoto:
@@ -62,13 +66,16 @@ def _prepare_photo(photo: Photo, project: Project) -> _PreparedPhoto:
 
         display = _display_image(photo, open_gray(photo.path))
     cache = ReviewCache()
+    review = None
     if project.grains:
         try:
-            cache.measure_all(project.grains, photo.image.size, project.roi, project.calibration)
+            measured = cache.measure_all(project.grains, photo.image.size, project.roi, project.calibration)
+            review = prepare_review(project, photo.image.size, cache, measured)
         except ValueError:
             # Keep invalid ROIs editable. recalculate() shows the reason.
             pass
-    return _PreparedPhoto(display, prepare_preview(display), prepare_paths(project.grains, photo.image.size), cache)
+    return _PreparedPhoto(display, prepare_preview(display), prepare_paths(project.grains, photo.image.size),
+                          cache, review)
 
 
 def label(text, style=None, wrap=False):
@@ -118,6 +125,15 @@ class SizeHistogram(QWidget):
         self.unit = unit
         self.update()
 
+    def revise(self, before, after):
+        if before == after:
+            return
+        if before is not None:
+            self.values.pop(bisect_left(self.values, before))
+        if after is not None:
+            insort(self.values, after)
+        self.update()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -130,10 +146,8 @@ class SizeHistogram(QWidget):
             return
         low, high = self.values[0], self.values[-1]
         count = min(8, max(1, int(math.sqrt(len(self.values)) + 0.5))) if high > low else 1
-        bins = [0] * count
-        for value in self.values:
-            index = min(count - 1, int((value - low) * count / (high - low))) if count > 1 else 0
-            bins[index] += 1
+        cuts = [0] + [bisect_left(self.values, low + i*(high-low)/count) for i in range(1, count)]
+        bins = [b-a for a, b in zip(cuts, [*cuts[1:], len(self.values)])]
         left, right = 11, self.width() - 11
         top, bottom = 12, self.height() - 25
         painter.setPen(QPen(tone(self, "edge"), 1))
@@ -150,7 +164,7 @@ class SizeHistogram(QWidget):
 
 
 class MainWindow(
-    WorkbenchMixin, ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
+    DesktopMixin, WorkbenchMixin, ReviewEditMixin, ReviewExportMixin, ReviewHistoryMixin, ReviewMarksMixin, ReviewQueueMixin, ReviewViewMixin,
     AreaReviewMixin, VectorReviewMixin, QMainWindow,
 ):
     def __init__(self):
@@ -166,6 +180,8 @@ class MainWindow(
         self.project = None
         self._last_result = None
         self._measured = None
+        self._displayed_grains = ()
+        self._scene_context = None
         self._display = None
         self._is_demo = False
         self._example_windows = []
@@ -178,6 +194,7 @@ class MainWindow(
         self.redo_history = []
         self.tools = {}
         self.metrics = {}
+        self.runner = TaskRunner(self)
         self.update_timer = QTimer(self, interval=45, singleShot=True)
         self.update_timer.timeout.connect(self.recalculate)
         self._create_shell()
@@ -218,11 +235,22 @@ class MainWindow(
             identity.addWidget(widget)
         header_layout.addLayout(identity)
         header_layout.addSpacing(12)
+        self.home_button = ToolLink("工作台", "home", lambda: self.page("home"))
+        self.settings_button = ToolLink("左侧工具", "settings", self.toggle_workflow, tip="显示或隐藏左侧工具 · F4")
+        self.inspector_button = ToolLink("颗粒详情", "inspector", self.toggle_inspector, tip="显示或隐藏颗粒详情 · F8")
+        for control in (self.home_button, self.settings_button, self.inspector_button):
+            control.setFixedSize(32, 34)
+            header_layout.addWidget(control)
+        self.page_title = label("工作台", "breadcrumb")
+        self.page_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        header_layout.addWidget(self.page_title, 1)
         self.document_title = FileLabel("", objectName="document")
         self.document_title.setTextFormat(Qt.TextFormat.PlainText)
         self.document_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.document_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         header_layout.addWidget(self.document_title, 1)
+        self.finder_button = FindButton(self)
+        header_layout.addWidget(self.finder_button)
         self.open_btn = button("导入原图", self.choose_image)
         self.project_btn = button("打开工程", self.choose_project)
         self.save_btn = button("保存工程", self.save_current, tip="保存可继续编辑的工程文件 · Ctrl+S")
@@ -241,25 +269,29 @@ class MainWindow(
         header_layout.addWidget(self.theme_button)
         layout.addWidget(self.bar)
 
-        content = QVBoxLayout()
-        content.setContentsMargins(16, 14, 16, 9)
-        layout.addLayout(content, 1)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        layout.addLayout(body, 1)
+        content = self.workspace_layout = QVBoxLayout()
+        content.setSpacing(4)
+        body.addLayout(content, 1)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(16)
-        self.splitter.addWidget(self._build_left())
+        self.workflow = self._build_left()
+        self.splitter.addWidget(self.workflow)
         self.splitter.addWidget(self._build_center())
         self.sidebar = QStackedWidget()
         self.sidebar.setMinimumWidth(352)
         self.sidebar.setMaximumWidth(405)
-        self.sidebar.addWidget(self._build_welcome())
+        self.sidebar.addWidget(QWidget())
         self.splitter.addWidget(self.sidebar)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([250, 920, 370])
-        content.addWidget(self.splitter, 1)
+        self._build_navigation(body, content)
 
         footer = QHBoxLayout()
-        footer.setContentsMargins(3, 6, 2, 0)
+        footer.setContentsMargins(14, 2, 12, 0)
         self.message = label("就绪", "statusBarText")
         self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
@@ -295,15 +327,22 @@ class MainWindow(
         self.illumination = QComboBox()
         self.illumination.addItems(list(OBSERVATION_NOTES))
         layout.addWidget(self.specimen)
+        self.metadata_layout = QVBoxLayout()
+        self.metadata_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self.metadata_layout)
+        self.observations = QWidget()
+        presets = QVBoxLayout(self.observations)
+        presets.setContentsMargins(0, 0, 0, 0)
+        presets.setSpacing(5)
         targets = QHBoxLayout()
         targets.setSpacing(4)
         targets.addWidget(self.target, 1)
         self.multi_btn = button("多选", lambda: choose_targets(self), tip="同时选择多种矿物或元素，用于取样分割和分类")
         targets.addWidget(self.multi_btn)
-        layout.addLayout(targets)
+        presets.addLayout(targets)
         self.illumination.setAccessibleName("观测方式")
         self.illumination.setToolTip("点击名称选择，点行末 ⓘ 查看观测方式和分割建议。")
-        layout.addWidget(option_help(self.illumination, "illumination"))
+        presets.addWidget(option_help(self.illumination, "illumination"))
         self.specimen.editingFinished.connect(self._metadata_edited)
         self.target.currentTextChanged.connect(self._metadata_edited)
         self.illumination.currentTextChanged.connect(self._metadata_edited)
@@ -323,7 +362,7 @@ class MainWindow(
         self.target_hint = label("按明暗找候选，或点取灰度样点。", "subtle", True)
         self.target_hint.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.target_hint)
-        self.auto_btn = button("一键分割并计算", self._automatic, "primary",
+        self.auto_btn = button("一键分割并计算", lambda: self._automatic(background=True), "primary",
                                "自动寻找占比较小的亮区或暗区。未标定时仅计算像素和轴比。")
         self.suggest_btn = button("按明暗或颜色分割…", self._segment_settings)
         self.gray_sampling_btn = button("点取多组灰度…", self.open_gray_sampling)
@@ -347,12 +386,9 @@ class MainWindow(
         history.addWidget(self.redo_btn)
         layout.addLayout(history)
         layout.addStretch(1)
-        layout.addWidget(frame("rule"))
         self.table_button = button("测量表作图…", self.open_tables, "vectorLink",
                                    "导入一张或多张逐颗测量表，查看粒度分布与 CSD，无需原图")
         layout.addWidget(self.table_button)
-        layout.addWidget(button("独立文件分析…", self.open_csd, tip="直接分析已有 ImageJ 测量表、标签图和 CSD 文件"))
-        layout.addWidget(button("打开练习工程 ↗", self.open_example, tip="新窗口打开橄榄玄武岩薄片 · 保留当前工程"))
         rail = QScrollArea(objectName="workflowScroll")
         rail.setWidgetResizable(True)
         rail.setFrameShape(QFrame.Shape.NoFrame)
@@ -412,50 +448,6 @@ class MainWindow(
         self.original_hint.setVisible(chosen == "original")
         self.canvas.set_layer(chosen)
 
-    def _build_welcome(self):
-        panel = frame("inspector")
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
-        layout.addWidget(label("已有颗粒测量表", "section"))
-        layout.addWidget(label("导入 Excel 或 ImageJ 数据，合并视野、绘制粒度分布和 CSD。无需原图。", "welcome", True))
-        self.welcome_tables = button("导入测量表并作图", self.open_tables, "primary")
-        layout.addWidget(self.welcome_tables)
-        layout.addWidget(frame("rule"))
-        layout.addWidget(label("先用薄片练习", "section"))
-        preview = label("")
-        # Decode at thumbnail size. QPixmap(filename) also keeps the full
-        # practice slide in Qt's global pixmap cache on an empty workspace.
-        self.welcome_preview = preview
-        reader = QImageReader(str(PHOTO), b"jpeg")
-        reader.setScaledSize(reader.size().scaled(QSize(312, 184), Qt.AspectRatioMode.KeepAspectRatio))
-        preview.setPixmap(QPixmap.fromImage(reader.read()))
-        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview.setFixedHeight(184)
-        layout.addWidget(preview)
-        layout.addWidget(label("NJU-094    橄榄玄武岩    ·    正交偏光", "fileTitle"))
-        layout.addWidget(label("选取 4 个截面练习描边。点“偏光对照”比较同一颗粒在三张照片中的边界。", "welcome", True))
-        layout.addWidget(button("在新窗口打开练习工程", self.open_example))
-        layout.addWidget(frame("rule"))
-        layout.addWidget(label("常见问题", "section"))
-        for question, topic in (
-            ("照片有标尺，怎样换算成实际长度？", "scale"),
-            ("几种灰度混在一起，怎么分别取样？", "gray"),
-            ("已有 ImageJ 测量表，怎么绘制 CSD？", "data"),
-            ("工程和结果分别保存在哪里？", "save"),
-        ):
-            action = guide_button(self, topic, question)
-            action.setObjectName("question")
-            layout.addWidget(action)
-        layout.addStretch(1)
-        layout.addWidget(label("按 F1 查看当前步骤的图解", "subtle"))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(panel)
-        return scroll
-
     def _build_right(self):
         inspector = frame("inspector")
         inspector.setMinimumWidth(352)
@@ -500,11 +492,20 @@ class MainWindow(
         layout.setContentsMargins(0, 0, 3, 0)
         layout.setSpacing(7)
         heading = QHBoxLayout()
-        heading.addWidget(label("工程概况  ·  全部分割", "section"), 1)
+        self.inspector_tabs = QButtonGroup(self)
+        self.inspector_pages = QStackedWidget()
+        for i, text in enumerate(("复核队列", "统计概况")):
+            tab = QPushButton(text, objectName="inspectorTab", checkable=True)
+            tab.setChecked(i == 0)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.inspector_tabs.addButton(tab, i)
+            heading.addWidget(tab, 1)
+        self.inspector_tabs.idClicked.connect(self.inspector_pages.setCurrentIndex)
         self.group_settings = button("分组晶形…", self._edit_project_groups, "vectorLink",
                                      "按灰度区间、类别或选中颗粒分别设置 S、I、L 并计算")
         heading.addWidget(self.group_settings)
-        layout.addLayout(heading)
+        pinned.addLayout(heading)
+        layout.addWidget(label("工程概况  ·  全部分割", "section"))
         scale = frame("scaleCard")
         scale_layout = QVBoxLayout(scale)
         scale_layout.setContentsMargins(9, 6, 9, 6)
@@ -533,7 +534,13 @@ class MainWindow(
         layout.addWidget(self.hist_title)
         self.histogram = SizeHistogram()
         layout.addWidget(self.histogram)
-        layout.addWidget(label("颗粒测量表", "smallTitle"))
+        layout.addStretch(1)
+        overview = panel
+        panel = frame("overview")
+        layout = QVBoxLayout(panel)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        layout.setContentsMargins(0, 0, 3, 0)
+        layout.setSpacing(6)
         self.grain_table = QTableView()
         self.grain_table.verticalHeader().hide()
         self.grain_table.verticalHeader().setDefaultSectionSize(23)
@@ -547,15 +554,17 @@ class MainWindow(
         self.grain_table.setMinimumHeight(150)
         self._build_review_controls(layout, display, STATUSES)
         layout.addWidget(self.grain_table, 1)
-        scroll = QScrollArea(objectName="inspectorScroll")
-        self.inspector = scroll
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumHeight(190)
-        scroll.viewport().setAutoFillBackground(False)
-        scroll.setWidget(panel)
-        pinned.addWidget(scroll, 1)
+        for widget in (panel, overview):
+            scroll = QScrollArea(objectName="inspectorScroll")
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setMinimumHeight(170)
+            scroll.viewport().setAutoFillBackground(False)
+            scroll.setWidget(widget)
+            self.inspector_pages.addWidget(scroll)
+        self.inspector = self.inspector_pages.widget(0)
+        pinned.addWidget(self.inspector_pages, 1)
         return inspector
 
     def _create_actions(self):
@@ -569,6 +578,10 @@ class MainWindow(
                 menu.addAction(item)
             return item
 
+        action(None, "搜索操作与颗粒", self.find_command, QKeySequence("Ctrl+K"))
+        action(None, "显示左侧工具", self.toggle_workflow, QKeySequence("F4"))
+        action(None, "显示颗粒详情", self.toggle_inspector, QKeySequence("F8"))
+        action(None, "专注复核", self.toggle_focus, QKeySequence("F11"))
         action(None, "导入原图", self.choose_image, QKeySequence.StandardKey.Open)
         action(None, "打开工程", self.choose_project, QKeySequence("Ctrl+Shift+O"))
         action(None, "保存工程", self.save_current, QKeySequence.StandardKey.Save)
@@ -591,7 +604,7 @@ class MainWindow(
         action(self.scale_menu, "读取分析区和标尺（JSON）…", self._import_roi)
         action(self.scale_menu, "清除比例尺", self.clear_calibration)
         action(self.scale_menu, "使用整图作分析区", self.clear_roi)
-        self.find_action = action(more, "补找少量亮暗颗粒（缩略图）…", self.suggest)
+        self.find_action = action(more, "补找亮暗颗粒…", self.suggest)
         self.review_workspace_menu = more.addMenu("定位与图层")
         self.build_review_view_menu(self.review_workspace_menu)
         self.records_menu = more.addMenu("筛选与导出")
@@ -799,14 +812,23 @@ class MainWindow(
         if self.sidebar.count() == 1:
             self.sidebar.addWidget(self._build_right())
             self._build_area_controls()
+        retired = []
+        if len(self.canvas._grains) > 4096:
+            # Only immutable values. Keep widgets, projects, photos and undo
+            # histories on the GUI thread and release them at the switch.
+            retired.extend(self.canvas._grains.values())
+            retired.extend(self._review_cache._entries.values())
+            retired.extend(self.grain_table.model().rows)
         self.update_timer.stop()
         self._last_result = None
         self.analysis = None
         self._is_demo = photo.path == PHOTO
+        self.inspector_tabs.button(int(self._is_demo)).click()
         prepared = prepared or _prepare_photo(photo, project)
         self._review_cache = prepared.cache
         self._automatic_source = None
         self._measured = None
+        self._displayed_grains = ()
         self._reset_filters()
         self.layer.setCurrentIndex(1)
         self.inspector.verticalScrollBar().setValue(0)
@@ -825,7 +847,9 @@ class MainWindow(
         self.set_mode("select")
         self._refresh_annotations(prepared=prepared.paths, resume=True)
         self.update_timer.stop()
-        self.recalculate()
+        self.recalculate(prepared=prepared.review)
+        if retired:
+            self.runner.retire_buffers(retired)
         if self._review_scope_ids is not None:
             self._locate_area()
 
@@ -871,6 +895,8 @@ class MainWindow(
         project = self.project
         self._show_segment_settings()
         self.sidebar.setCurrentIndex(int(project is not None))
+        if project:
+            self._enter_project()
         self.specimen.setEnabled(project is not None)
         if project:
             with QSignalBlocker(self.specimen), QSignalBlocker(self.target), QSignalBlocker(self.illumination):
@@ -893,6 +919,7 @@ class MainWindow(
             widget.setEnabled(project is not None)
         self._title()
         self._update_result_state()
+        self._sync_task()
         if project:
             self._refresh_details()
 
@@ -939,6 +966,36 @@ class MainWindow(
             self.dirty = True
             self._title()
 
+    def _rebuild_review(self):
+        """Run expensive batch changes, scale changes and history restores off the UI thread."""
+        self.update_timer.stop()
+        project = self.project
+        snapshot = replace(project, grains=list(project.grains))
+        before = self._displayed_grains
+        scene = self.canvas.prepared_scene()
+        cache = self._review_cache.fork()
+        size = self.photo.image.size
+
+        def prepare():
+            paths = scene.with_statuses(before, snapshot.grains, size)
+            try:
+                measured = cache.measure_all(snapshot.grains, size, snapshot.roi, snapshot.calibration)
+            except ValueError:
+                return paths, None  # Keep an empty/invalid ROI editable, as on load.
+            return paths, prepare_review(snapshot, size, cache, measured)
+
+        result = run_task(self, "正在更新复核队列与测量结果…", prepare)
+        if self.project is not project or project != snapshot:
+            return True  # A more recent project/display won the race.
+        if result is None:
+            return False
+        paths, review = result
+        self._review_cache = cache
+        self._refresh_annotations(prepared=paths)
+        self.update_timer.stop()
+        self.recalculate(prepared=review)
+        return True
+
     def _refresh_annotations(self, *, prepared=None, resume=False):
         self._last_result = None
         p = self.project
@@ -947,8 +1004,14 @@ class MainWindow(
             if p.options.groups:
                 from .shape_groups import update_manual_groups
                 update_manual_groups(p)
-            palette = colors_for(p.grains)
-            self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
+            if prepared is None and not resume and self._revise_collection():
+                return True
+            if prepared is None and not resume and len(p.grains) >= 512 and self._rebuild_review():
+                return True
+            self._scene_context = p.roi, p.calibration, p.calibration_line
+            if prepared is None:
+                palette = colors_for(p.grains)
+                self.canvas.set_colors({g.id: palette[g.category] for g in p.grains})
             self.canvas.set_annotations(
                 p.roi.points if p.roi else None,
                 ((g.id, g.polygon.points, g.polygon.rings[1:], g.confirmed) for g in p.grains),
@@ -956,7 +1019,8 @@ class MainWindow(
                 roi_holes=p.roi.holes if p.roi else (),
                 prepared=prepared,
             )
-            if self.selection not in {g.id for g in p.grains}:
+            self._review_positions = self.canvas._index.rank
+            if self.selection not in self._review_positions:
                 self.selection = None
             self._sync_area_scope(resume=resume)
             self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
@@ -1007,18 +1071,20 @@ class MainWindow(
     def _edit_ring(self, grain_id, ring_index, points):
         from .review_geometry import edit_ring
 
-        for i, grain in enumerate(self.project.grains):
-            if grain.id == grain_id:
-                try:
-                    corrected = edit_ring(grain.polygon, ring_index, points, *self.photo.image.size)
-                except ValueError as error:
-                    self.fail("轮廓无效", error)
-                    self._refresh_annotations()
-                    return
-                self._record_revision(f"修订 {grain_id} 顶点")
-                self.project.grains[i] = replace(grain, polygon=corrected, confirmed=False)
-                self._refresh_annotations()
-                return
+        i = self._grain_position(grain_id)
+        if i is None:
+            return
+        grain = self.project.grains[i]
+        try:
+            corrected = edit_ring(grain.polygon, ring_index, points, *self.photo.image.size)
+        except ValueError as error:
+            self.fail("轮廓无效", error)
+            self.canvas.set_selected(self.selection, self._selected_review_ids())
+            return
+        self._record_revision(f"修订 {grain_id} 顶点", changed_id=grain_id)
+        self.project.grains[i] = replace(grain, polygon=corrected, confirmed=False)
+        if not self._revise_one(i, grain):
+            self._refresh_annotations()
 
     def _accept_calibration(self, points):
         dialog, form = self._form("比例尺标定", "scale")
@@ -1125,8 +1191,11 @@ class MainWindow(
     def suggest(self):
         if not self.project:
             return
-        dialog, form = self._form("在缩略图中补找颗粒", "segment")
-        form.addRow(QLabel("最多补找 30 颗，仅用于查漏。全分辨率请用“分割”。", wordWrap=True))
+        dialog, form = self._form("补找亮暗颗粒", "segment")
+        form.addRow(QLabel("在已有轮廓基础上补找，新增颗粒列为待复核。已确认颗粒始终保留。", wordWrap=True))
+        resolution = QComboBox()
+        resolution.addItems(["原图 · 检查全部符合条件的颗粒", "缩略图 · 快速补找至多 30 颗"])
+        form.addRow("查漏方式", resolution)
         threshold = QSpinBox(minimum=0, maximum=255, value=128)
         polarity = QComboBox()
         polarity.addItems(["亮颗粒", "暗颗粒"])
@@ -1144,29 +1213,44 @@ class MainWindow(
         form.addRow(keep_pending)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            candidates = suggest_grains(
-                self.photo.image, self.project.roi, threshold.value(),
-                ["bright", "dark"][polarity.currentIndex()], minimum.value(), limit=30,
-            )
-        except (ValueError, RuntimeError) as error:
-            self.fail("候选提取失败", error)
-            return
-        self._apply_review_candidates(candidates, keep_pending.isChecked(), duplicate_cutoff.value() / 100)
+        image, roi = self._display, self.project.roi
+        cutoff, method, area = threshold.value(), ["bright", "dark"][polarity.currentIndex()], minimum.value()
+        quick = resolution.currentIndex() == 1
+
+        def find():
+            if quick:
+                return suggest_grains(image, roi, cutoff, method, area, limit=30)
+            from .csd_segmentation import SegmentationConfig
+            from .segmentation import segment_photo
+
+            outlines, _ = segment_photo(image, roi, SegmentationConfig(method, cutoff, area))
+            return [polygon for _, polygon in outlines]
+
+        self._apply_review_candidates(find, keep_pending.isChecked(), duplicate_cutoff.value() / 100)
 
     def _apply_review_candidates(self, candidates, keep_pending, duplicate_coverage):
-        from .review_candidates import plan_candidates
+        from .review_candidates import candidates_in_group, plan_candidates
 
-        if self._review_scope_ids is not None:
-            candidates = [p for p in candidates if self._polygon_in_area(p)]
-            keep_pending = True
-        if not candidates:
+        p, size = self.project, self.photo.image.size
+        state, existing = p.review_areas, tuple(p.grains)
+
+        def check():
+            proposed = candidates() if callable(candidates) else candidates
+            local = candidates_in_group(proposed, state)
+            if not local:
+                return False
+            return plan_candidates(existing, local, *size, keep_pending=keep_pending or state.active is not None,
+                                   duplicate_coverage=duplicate_coverage)
+
+        plan = run_task(self, "正在补找颗粒并核对重复范围…", check, cancellable=True)
+        if plan is None:
+            return
+        if not plan:
             self.notice("未找到满足条件的候选。")
             return
-        plan = plan_candidates(
-            self.project.grains, candidates, self.photo.width, self.photo.height,
-            keep_pending=keep_pending, duplicate_coverage=duplicate_coverage,
-        )
+        if self.project is not p or existing != tuple(p.grains) or state != p.review_areas:
+            self.notice("工程已更新，未追加候选。请重新补找。")
+            return
         if plan.changed:
             self._record_revision("更新待复核候选")
             self.project.grains = list(plan.retained)
@@ -1185,19 +1269,16 @@ class MainWindow(
         if len(self._selected_review_ids()) > 1:
             self._batch_confirm_review_rows()
             return
-        for i, grain in enumerate(self.project.grains):
-            if grain.id == self.selection and not grain.confirmed:
-                self._record_revision(f"确认 {grain.id}")
-                self.project.grains[i] = replace(grain, confirmed=True)
-                if self._review_scope_ids is not None:
-                    # Confirmation cannot change geometry, membership, palette or scale.
-                    self.canvas.confirm_grain(grain.id)
-                    self._sync_area_scope(self._area_groups)
-                    self.update_timer.start()
-                else:
-                    self._refresh_annotations()
-                self.notice(f"{grain.id} 已确认。")
-                return
+        i = self._grain_position(self.selection)
+        if i is not None and not self.project.grains[i].confirmed:
+            grain = self.project.grains[i]
+            self._record_revision(f"确认 {grain.id}", changed_id=grain.id)
+            self.project.grains[i] = replace(grain, confirmed=True)
+            immediate = self._revise_one(i, grain)
+            if not immediate:
+                self._refresh_annotations()
+            self.notice(f"{grain.id} 已确认。")
+            return immediate
 
     def delete_grain(self, grain_id):
         if not self.project or not any(g.id == grain_id for g in self.project.grains):
@@ -1212,8 +1293,15 @@ class MainWindow(
         self._refresh_annotations()
         self.notice(f"{grain_id} 已删除。可撤销恢复。")
 
-    def recalculate(self):
+    def recalculate(self, *, prepared=None):
         if not self.project:
+            return
+        self._displayed_grains = tuple(self.project.grains)
+        if prepared:
+            self.analysis, self._measured = prepared.confirmed, prepared.measured
+            self._refresh_summary(diameters=prepared.diameters)
+            self._render_table(prepared=prepared)
+            self._update_result_state()
             return
         p, photo = self.project, self.photo
         try:
@@ -1228,6 +1316,12 @@ class MainWindow(
             self.analysis = None
             self._measured = None
             self.notice(str(error))
+        self._refresh_summary()
+        self._render_table()
+        self._update_result_state()
+
+    def _refresh_summary(self, changed=None, *, diameters=None):
+        p = self.project
         if p.calibration:
             calibration = p.calibration
             self.scale_value.setText(f"已标定 · X {display(calibration.x_per_pixel)} / Y {display(calibration.y_per_pixel)} {calibration.unit}/px")
@@ -1241,23 +1335,26 @@ class MainWindow(
                       "fraction": f"{summary.area_fraction:.2%}", "pending": str(self.analysis.summary.pending_count)}
             for key, value in values.items():
                 self.metrics[key].setText(value)
-            self.histogram.set_data(
-                [m.equivalent_diameter for m in self._measured.measurements
-                 if m.status == "complete" and m.equivalent_diameter is not None],
-                summary.unit,
-            )
+            if changed:
+                self.histogram.revise(*changed)
+            elif diameters is not None:
+                self.histogram.set_data(diameters, summary.unit)
+            else:
+                self.histogram.set_data(
+                    [m.equivalent_diameter for m in self._measured.measurements
+                     if m.status == "complete" and m.equivalent_diameter is not None],
+                    summary.unit,
+                )
         else:
             self.roi_value.setText("分析区无有效像素")
             for widget in self.metrics.values():
                 widget.setText("—")
             self.histogram.set_data([], "px")
-        self._render_table()
-        self._update_result_state()
 
-    def _render_table(self):
+    def _render_table(self, *, prepared=None):
         if self.project is None:
             return
-        self._render_review_rows()
+        self._render_review_rows(prepared=prepared)
         self.canvas.set_selected(self.selection, self._selected_review_ids() if self.selection else ())
         self._refresh_details()
 
@@ -1326,7 +1423,14 @@ class MainWindow(
         self.merge_btn.setText("合并所选…" if multiple else "合并颗粒…")
         self.compare_btn.setVisible(self._is_demo)
         self.compare_btn.setEnabled(grain is not None)
-        measurement = next((m for m in self._measured.measurements if m.grain_id == self.selection), None) if self._measured else None
+        measurement = None
+        if grain and self._measured:
+            i = self._grain_position(grain.id)
+            rows = self._measured.measurements
+            if i is not None and i < len(rows) and rows[i].grain_id == grain.id:
+                measurement = rows[i]
+            else:
+                measurement = next((m for m in rows if m.grain_id == grain.id), None)
         self.confirm_btn.setEnabled(bool(grain and not grain.confirmed))
         for widget in (self.delete_btn, self.review_button, self.redraw_btn, self.split_btn, self.focus_btn, self.category_btn):
             widget.setEnabled(grain is not None)
@@ -1447,7 +1551,13 @@ class MainWindow(
         dialog.open()
 
     def closeEvent(self, event):
+        if self.runner.active:
+            self.runner.close_pending = True
+            self.runner.cancel()
+            event.ignore()
+            return
         if self._allow_replace():
+            self.runner.drain_buffers()
             if getattr(self, "_guide", None):
                 self._guide.close()
             if getattr(self, "_table_dialog", None):

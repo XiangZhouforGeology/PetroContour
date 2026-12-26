@@ -90,6 +90,10 @@ try {
     }
     $release = [IO.Path]::GetFullPath($release)
     New-Item -ItemType Directory -Force -Path $build, $release | Out-Null
+    & $pythonPath (Join-Path $root "scripts\build_native.py")
+    if ($LASTEXITCODE -ne 0) { throw "Could not build the raster accelerator. Install the C++ build tools." }
+    & $pythonPath -c "from petrocontour import _raster; assert callable(_raster.extract)"
+    if ($LASTEXITCODE -ne 0) { throw "Raster accelerator failed its import check." }
     $versionFile = Join-Path $build "version.txt"
     $segments = ($version -split '\.') -join ', '
     @"

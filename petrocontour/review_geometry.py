@@ -265,13 +265,19 @@ def edit_ring(polygon, ring_index, points, width, height):
     new = Polygon(points).points
     edges = _edges(new)
     original = set(_edges(old))
+    # A full-ring translation preserves existing diagonal pixel contacts. It
+    # cannot introduce a new crossing within the ring. Still test every moved
+    # edge against all other fragments and holes.
+    dx, dy = new[0][0]-old[0][0], new[0][1]-old[0][1]
+    translated = len(old) == len(new) and all(
+        (x+dx, y+dy) == point for (x, y), point in zip(old, new))
     for i, (a, b) in enumerate(edges):
         if (a, b) in original:
             continue
         if a == b:
             raise ValueError("相邻顶点不能重合。")
-        if any(_segments_meet(a, b, c, d) for j, (c, d) in enumerate(edges)
-               if (j-i) % len(edges) not in (0, 1, len(edges)-1)):
+        if not translated and any(_segments_meet(a, b, c, d) for j, (c, d) in enumerate(edges)
+                                  if (j-i) % len(edges) not in (0, 1, len(edges)-1)):
             raise ValueError("移动后轮廓会自交，已保留原边界。")
         for other_index, other in enumerate(polygon.parts):
             for j, contour in enumerate(other.rings):

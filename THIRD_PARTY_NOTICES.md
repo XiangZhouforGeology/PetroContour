@@ -6,6 +6,7 @@ The Windows installer includes the Python runtime, PySide6 Essentials and Shibok
 - NumPy 2.2.6 is distributed under its BSD-style terms. Pillow 11.3.0 is distributed under HPND. The applicable distribution notices are included in the Windows package.
 - Matplotlib 3.10.7 and its dependencies provide vector CSD charts. Openpyxl 3.1.5 and et-xmlfile provide XLSX import. xlrd 2.0.2 reads legacy XLS tables. The package includes the applicable notices from their distribution metadata.
 - FontTools 4.69.1 provides the SVG path parser. Its MIT license and accompanying notices are included in the package.
+- The native raster module uses pybind11 3.0.1 under the BSD-3-Clause license. Its notice is included in `licenses/pybind11.txt`.
 - Python is distributed under the PSF license and the additional licenses included with the runtime.
 
 ## Practice photomicrographs

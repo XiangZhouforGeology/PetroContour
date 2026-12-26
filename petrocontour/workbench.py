@@ -2,58 +2,78 @@
 
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 
-from PySide6.QtCore import Qt, QThread, QSignalBlocker
+from PySide6.QtCore import Qt, QSignalBlocker, Slot
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox,
-    QProgressBar, QSpinBox, QVBoxLayout,
+    QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
 )
 
 from .canvas import prepare_paths
-from .core import Polygon, ReviewCache, SegmentationLimitError
+from .core import Polygon, ReviewCache
+from .tasks import Worker
 from .minerals import mineral_picker
 from .window_frame import SurfaceDialog
 from .project_output import default_directory, save_results
 
 
-class _Task(QThread):
-    def __init__(self, work):
-        super().__init__()
-        self.work = work
-        self.result = self.error = None
-
-    def run(self):
-        try:
-            self.result = self.work()
-        except SegmentationLimitError:
-            self.error = "分割像素过于零散，请增加去噪、调整灰度或缩小分析区。"
-        except Exception as error:
-            self.error = str(error) or type(error).__name__
-
-
 class _Busy(SurfaceDialog):
     def reject(self):
-        # Neither the source nor the active project may change during a worker operation.
-        pass
+        # A write already in progress must finish. Read-only jobs may cancel.
+        if self.cancel_button is not None:
+            self.task.stop.set()
+            self.cancel_button.setEnabled(False)
+            self.description.setText("正在取消…")
+
+    @Slot(str, int, int)
+    def stage(self, stage, done, total):
+        if not self.task.stop.is_set():
+            self.description.setText(stage)
+            self.bar.setRange(0, total)
+            self.bar.setValue(done)
+            self.bar.setTextVisible(bool(total))
 
 
-def run_task(parent, message, work, *, error_title="操作未完成"):
-    task = _Task(work)
+def run_task(parent, message, work, *, error_title="操作未完成", cancellable=False):
+    start = perf_counter()
+    task = Worker(work)
     task.start()
     # Avoid flashing a second window for small photos. Connect before testing
     # isFinished so even a worker finishing during construction cannot strand it.
     if not task.wait(25):
         dialog = _Busy(parent)
+        if parent.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         dialog.setWindowTitle("PetroContour")
         dialog.setMinimumWidth(365)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(message))
-        layout.addWidget(QProgressBar(minimum=0, maximum=0, textVisible=False))
+        dialog.task = task
+        dialog.description = QLabel(message)
+        dialog.bar = QProgressBar(minimum=0, maximum=0, textVisible=False)
+        dialog.cancel_button = None
+        layout.addWidget(dialog.description)
+        layout.addWidget(dialog.bar)
+        if cancellable:
+            dialog.cancel_button = QPushButton("取消")
+            dialog.cancel_button.clicked.connect(dialog.reject)
+            layout.addWidget(dialog.cancel_button)
+        task.progress.connect(dialog.stage, Qt.ConnectionType.QueuedConnection)
         task.finished.connect(dialog.accept, Qt.ConnectionType.QueuedConnection)
         if not task.isFinished():
             dialog.exec()
         task.wait()
         dialog.deleteLater()
+    runner = getattr(parent, "runner", None)
+    if runner is not None:
+        specimen = parent.project.specimen if parent.project else ""
+        if message.startswith("正在读取原图") or message.startswith("正在读取工程"):
+            specimen = ""
+        state = "已取消" if task.stop.is_set() else "未完成" if task.error else "已完成"
+        runner.remember(message.removeprefix("正在").rstrip("…"), specimen, state,
+                        perf_counter()-start, task.error or "")
+    if task.stop.is_set():
+        return None
     if task.error is not None:
         if error_title is None:
             raise ValueError(task.error)
@@ -171,13 +191,15 @@ class WorkbenchMixin:
             config = SegmentationConfig(method.currentData(), threshold.value(), minimum.value(),
                                         maximum.value() or None, median.currentData())
             name = target.currentText() if target.currentIndex() > 0 else ""
-            self._run_segmentation(lambda: segment_photo(self._display, self.project.roi, config, target=name))
+            display, roi = self._display, self.project.roi
+            self._run_segmentation(lambda: segment_photo(display, roi, config, target=name), background=True)
 
-    def _automatic(self):
+    def _automatic(self, *, background=False):
         if self.project:
             # Only the raw, deterministic extraction is reusable. Never copy
             # edited outlines or reviewed flags into a new segmentation.
             roi = self.project.roi
+            display = self._display
             previous = self._automatic_source
             extracted = None
 
@@ -187,12 +209,15 @@ class WorkbenchMixin:
 
                 if previous is not None and previous[0] is roi:
                     return previous[1], dict(previous[2])
-                outlines, settings = segment_photo(self._display, roi)
+                outlines, settings = segment_photo(display, roi)
                 extracted = roi, outlines, dict(settings)
                 return outlines, settings
 
-            if self._run_segmentation(extract) and extracted is not None:
-                self._automatic_source = extracted
+            def remember():
+                if extracted is not None:
+                    self._automatic_source = extracted
+
+            return self._run_segmentation(extract, accepted=remember, background=background)
 
     def _import_masks(self):
         if not self.project:
@@ -215,7 +240,7 @@ class WorkbenchMixin:
             split = by_value.isChecked()
             from .segmentation import segment_maps
 
-            self._run_segmentation(lambda: segment_maps(*args, by_value=split))
+            self._run_segmentation(lambda: segment_maps(*args, by_value=split), background=True)
 
     def _apply_samples(self, dialog):
         from .segmentation import segment_samples
@@ -225,9 +250,12 @@ class WorkbenchMixin:
         targets = [s.mineral for s in dialog.samples]
         return self._run_segmentation(lambda: segment_samples(*args, targets=targets), parent=dialog)
 
-    def _run_segmentation(self, extract, *, parent=None):
+    def _run_segmentation(self, extract, *, parent=None, accepted=None, background=False):
         if not self.project:
             return
+        if self.runner.active:
+            self.notice("已有计算在运行。请等待完成或取消当前任务。")
+            return False
         parent = parent or self
         if self.project.grains and QMessageBox.question(
             parent, "重新分割当前工程",
@@ -240,19 +268,44 @@ class WorkbenchMixin:
         self._metadata_edited()
         size = self.photo.image.size
         project = self.project
+        snapshot = replace(project, grains=list(project.grains), segmentation=dict(project.segmentation))
         cache = ReviewCache()
 
         def segment():
             from .analysis_session import compute_results
+            from .review_queue import prepare_review
             from .segmentation import apply_segmentation
 
-            replacement = apply_segmentation(project, *extract())
-            return compute_results(replacement, size, cache=cache), prepare_paths(replacement.grains, size)
+            outlines, settings = extract()
+            cache.seed(outlines)
+            replacement = apply_segmentation(snapshot, outlines, settings)
+            result = compute_results(replacement, size, cache=cache)
+            review = prepare_review(replacement, size, cache, result.analysis)
+            return result, prepare_paths(replacement.grains, size), review
 
-        result = run_task(parent, "正在分割原图、测量颗粒并计算晶体粒度分布…", segment)
-        if result is None:
-            return
-        result, paths = result
+        def current():
+            # Browsing can move a review cursor without changing the data.
+            return (self.project is project and not self.canvas._draft and self.canvas._edit is None
+                    and self.canvas._area_drag is None and project.review_areas.regions == snapshot.review_areas.regions
+                    and replace(project, review_areas=snapshot.review_areas) == snapshot)
+
+        def finish(payload):
+            message = self._accept_segmentation(*payload, cache)
+            if accepted is not None:
+                accepted()
+            return message
+
+        if parent is self:
+            return self.runner.submit("分割与测量", segment, current, finish,
+                                      background=background and size[0]*size[1] >= 1_000_000)
+        payload = run_task(parent, "正在分割原图、测量颗粒并计算晶体粒度分布…", segment, cancellable=True)
+        if payload is not None and current():
+            self.notice(finish(payload))
+            return True
+        return False
+
+    def _accept_segmentation(self, result, paths, review, cache):
+        project = self.project
         self._record_revision("重新分割并计算")
         self._review_cache = cache
         updated = result.project
@@ -260,19 +313,19 @@ class WorkbenchMixin:
         project.segmentation, project.options = updated.segmentation, updated.options
         self._reset_filters()
         self.layer.setCurrentIndex(1)
+        self.inspector_tabs.button(0).click()
         self.set_mode("select")
         self.selection = None
         self._refresh_annotations(prepared=paths, resume=True)
         updated.review_areas = project.review_areas
         self._last_result = result
         self.update_timer.stop()
-        self.recalculate()
+        self.recalculate(prepared=review)
         summary = result.analysis.summary
         minimum = project.segmentation.get("min_area_px")
         cutoff = f"最小面积 {minimum} px² · " if minimum else ""
-        self.notice(f"分割完成 · {cutoff}{len(project.grains):,} 个轮廓，完整 {summary.complete_count:,} 个。"
-                    + (result.note or "点击颗粒复核，或查看结果。"))
-        return True
+        return (f"分割完成 · {cutoff}{len(project.grains):,} 个轮廓，完整 {summary.complete_count:,} 个。"
+                + (result.note or "点击颗粒复核，或查看结果。"))
 
     def _reset_filters(self):
         for field in (self.review_search, self.review_area_min, self.review_area_max):
@@ -292,7 +345,9 @@ class WorkbenchMixin:
             return self._last_result
         size = self.photo.image.size
         snapshot = replace(self.project, options=options, grains=list(self.project.grains))
-        result = run_task(parent, "正在根据当前轮廓、类别与标尺重算…", lambda: compute_results(snapshot, size))
+        cache = self._review_cache.fork()
+        result = run_task(parent, "正在根据当前轮廓、类别与标尺重算…",
+                          lambda: compute_results(snapshot, size, cache=cache), cancellable=True)
         if result is not None:
             if options != self.project.options:
                 self._record_revision("修改结果范围与晶形参数")

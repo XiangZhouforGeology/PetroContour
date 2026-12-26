@@ -29,6 +29,7 @@ def _number(v):
 def contour_svg(grains, size, *, labels=False):
     """One independently editable compound path per grain, no bitmap or clipping wrapper."""
     from xml.etree import ElementTree as ET
+    from .progress import report
 
     w, h = size
     root = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", version="1.1",
@@ -38,6 +39,8 @@ def contour_svg(grains, size, *, labels=False):
     stroke = str(_pen(size))
     numbers = []
     for index, grain in enumerate(grains, 1):
+        if index % 512 == 0:
+            report("生成可编辑 SVG", index, len(grains) if hasattr(grains, "__len__") else 0)
         polygon = grain.polygon
         data = " ".join("M" + " L".join(f"{_number(x)} {_number(y)}" for x, y in ring) + " Z"
                         for ring in polygon.rings)

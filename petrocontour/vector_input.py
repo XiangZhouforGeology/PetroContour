@@ -9,8 +9,8 @@ from PySide6.QtGui import QPainterPath, QTransform
 
 from .core import Polygon
 
-MAX_BYTES = 24 * 1024 * 1024
-_MAX_POINTS = 1_000_000
+MAX_BYTES = 64 * 1024 * 1024
+_MAX_POINTS = 4_000_000
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?"
 _COMMANDS = r"[MmLlHhVvTtQqCcSsAaZz]"
 
@@ -168,12 +168,36 @@ def _shape(node, kind, matrix):
     return pen
 
 
+def _line_rings(data):
+    """Fast path for the absolute line segments written by contour_svg.
+
+    Any other syntax goes through the regular curve parser. Coordinates
+    are still validated by Polygon and the same import budgets apply.
+    """
+    if not data.startswith("M") or not data.endswith(" Z") or "_" in data:
+        return None
+    rings = []
+    try:
+        for text in data[1:-2].split(" Z M"):
+            points = []
+            for pair in text.split(" L"):
+                x, y = pair.split(" ")
+                points.append((float(x), float(y)))
+            if len(points) < 3 or points[0] == points[-1]:
+                return None
+            rings.append(points)
+    except ValueError:
+        return None
+    return rings
+
+
 def read_vectors(data):
     """Import SVG data, SVG path snippets or a two-column pixel-coordinate list."""
     from xml.etree import ElementTree as ET
+    from .progress import report
 
     if len(data) > MAX_BYTES:
-        raise ValueError("矢量文件超过 24 MB，请分批导入。")
+        raise ValueError("矢量文件超过 64 MiB，请分批导入。")
     text = data.decode("utf-8-sig").strip() if isinstance(data, bytes) else data.strip()
     if not text or "<!ENTITY" in text.upper() or "\0" in text:
         raise ValueError("需要不含实体声明的 UTF-8 SVG 文件或坐标。")
@@ -219,15 +243,19 @@ def read_vectors(data):
             if kind not in ("path", "polygon", "polyline", "circle", "ellipse", "rect"):
                 ignored += 1
                 continue
-            pen = _shape(node, kind, matrix)
-            open_paths += pen.open_paths
-            points += sum(len(path) for path in pen.paths)
+            if len(items) % 1024 == 0:
+                report("读取矢量轮廓", len(items), 0)
+            parts = node.get("data-part-rings")
+            paths = _line_rings(node.get("d", "")) if kind == "path" and parts and matrix.isIdentity() else None
+            if paths is None:
+                pen = _shape(node, kind, matrix)
+                open_paths += pen.open_paths
+                paths = pen.paths
+            points += sum(len(path) for path in paths)
             if points > _MAX_POINTS:
-                raise ValueError("顶点数超过一百万，请先简化曲线。")
+                raise ValueError("顶点数超过四百万，请分批导入。")
             category = node.get("data-category", "").strip()[:80]
-            items.extend((category, p) for p in _polygons(pen.paths, node.get("data-part-rings")))
-            if len(items) > 20000:
-                raise ValueError("轮廓超过两万颗，请分批导入。")
+            items.extend((category, p) for p in _polygons(paths, parts))
     except (ET.ParseError, AttributeError, IndexError, TypeError, ArithmeticError, AssertionError) as error:
         raise ValueError("无法读取矢量坐标，请检查 SVG 的路径与变换。") from error
     if not items:
@@ -237,6 +265,8 @@ def read_vectors(data):
 
 def position_vectors(vectors, size, scale, offset, category=""):
     """Use one common transformation, preserving the spatial relation of all paths."""
+    from .progress import report
+    from .raster import accelerator
     from .review_geometry import pixel_area
 
     def ring(points):
@@ -247,7 +277,16 @@ def position_vectors(vectors, size, scale, offset, category=""):
             yield (min(size[0], max(0., a)), min(size[1], max(0., b)))
 
     result = []
-    for name, polygon in vectors.items:
+    identity = scale == 1 and tuple(offset) == (0, 0)
+    for index, (name, polygon) in enumerate(vectors.items):
+        if index % 512 == 0:
+            report("核对轮廓位置", index, len(vectors.items))
+        # The integer filler also checks coordinates, canvas bounds and
+        # non-empty pixel coverage. Other curves still use the general rule.
+        if (identity and accelerator is not None and not polygon.islands and not polygon.holes
+                and accelerator.orthogonal(polygon.points, *size, 1048576) is not None):
+            result.append((category or name or "导入轮廓", polygon))
+            continue
         parts = []
         for part in polygon.parts:
             mapped = Polygon(tuple(ring(part.points)), [tuple(ring(h)) for h in part.holes])

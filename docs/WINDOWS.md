@@ -2,7 +2,7 @@
 
 ## 给使用者
 
-请从 [PetroContour 正式发布页](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) 下载 x64 安装程序，检查版本与该版本的签名说明。v0.2.11 的安装程序未签名，可能出现“Windows 已保护你的电脑”。
+请从 [PetroContour 正式发布页](https://github.com/XiangZhouforGeology/PetroContour/releases/latest) 下载 x64 安装程序，检查版本与该版本的签名说明。v0.3.0 的安装程序未签名，可能出现“Windows 已保护你的电脑”。安装包已包含图像计算模块及运行环境，无需另装 Python 或编译器。
 
 安装和覆盖安装的最后一步会在后台启动一次 `PetroContour.exe --check-install`，检查实际窗口、图标、缩略图和选项是否可用。此步骤需要几秒钟，不打开研究数据，不增加开机自启，检查完即退出。直接复制程序目录会跳过此步骤。详见[启动和大图操作实测](VALIDATION.md)。
 
@@ -11,12 +11,14 @@
 在 PowerShell 中切换到下载目录，执行以下命令。将输出的 SHA-256 与上面发布页中该版本的完整值逐字核对。校验值只能用来核对文件内容，无法代替发布者身份验证。
 
 ```powershell
-$setup = ".\PetroContour-0.2.11-windows-x64-setup.exe"
+$setup = ".\PetroContour-0.3.0-windows-x64-setup.exe"
 Get-FileHash -LiteralPath $setup -Algorithm SHA256
 Get-AuthenticodeSignature -LiteralPath $setup | Select-Object Status, SignerCertificate
 ```
 
 ## 给维护者
+
+构建 v0.3.0 需要 Python 3.12 x64、Visual Studio Build Tools 的 C++ 桌面开发工作负载、Windows SDK 和 Inno Setup。安装 `requirements-dev.txt` 后，`scripts/build_windows.ps1` 会先编译 C++17 模块，再冻结程序。安装包自检会验证模块可用性。源码调试可按 [README](../README.md) 中的命令单独编译。
 
 安装 Windows SDK 和 Inno Setup。使用拥有签名权限的 Windows 账户，将可信代码签名证书配置到该账户的个人证书库。私钥留在受控的签名设备或提供程序中。不要向仓库、聊天或发布页提交私钥、密码和证书包。
 

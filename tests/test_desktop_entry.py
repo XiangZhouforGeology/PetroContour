@@ -497,7 +497,7 @@ def test_form_instructions_render_and_cancel_without_editing(desk, monkeypatch):
     w.suggest_btn.click()
     w.find_action.trigger()
     w.mask_btn.click()
-    assert dialogs == ["输入每个像素代表的实际长度", "按亮度或颜色分割", "在缩略图中补找颗粒", "导入分割掩膜"]
+    assert dialogs == ["输入每个像素代表的实际长度", "按亮度或颜色分割", "补找亮暗颗粒", "导入分割掩膜"]
     assert not w.dirty and w.project == load_project(w.project_path)
 
 

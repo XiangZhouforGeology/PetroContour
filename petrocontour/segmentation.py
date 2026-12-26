@@ -1,12 +1,12 @@
 """Full resolution, editable segmentation. No physical scale is needed to trace pixels."""
 
 from dataclasses import asdict, replace
-import heapq
 
 import numpy as np
 from PIL import Image, ImageOps
 
-from .core import _completed_components, _component_spans, _trace_spans
+from .progress import report
+from .raster import Contours
 from .csd_segmentation import SegmentationConfig, _threshold_roi
 from .project import photo_sha256
 from .review_masks import review_roi_mask
@@ -31,87 +31,28 @@ def automatic_config(image, valid):
     return SegmentationConfig("bright" if bright else "dark", split + int(bright), 20, median_kernel=3)
 
 
-def trace_categories(layers, minimum=1, maximum=None, *, span_limit=600_000, grain_limit=20_000):
-    """Keep touching classes distinct. Each layer is a boolean array in oriented photo space."""
-    contours = []
-    spans = 0
+def trace_categories(layers, minimum=1, maximum=None, *, span_limit=None, grain_limit=None):
+    """Apply the same inclusion rule to every independently measured class."""
+    contours = Contours()
     for category, pixels in layers:
-        spans += int(np.count_nonzero(pixels[:, 0])) + int(np.count_nonzero(pixels[:, 1:] & ~pixels[:, :-1]))
-        if spans > span_limit:
-            raise ValueError("分割过于密集，请调整灰度范围、去噪或缩小分析区。")
-        for count, runs in _component_spans(pixels):
-            if count < minimum or (maximum is not None and count > maximum):
-                continue
-            if len(contours) >= grain_limit:
-                raise ValueError(f"颗粒超过 {grain_limit:,} 个，请提高最小颗粒面积或缩小分析区。")
-            contours.append((category, _trace_spans(runs, 1.0, 1.0)))
+        contours.add_layer(category, pixels, minimum, maximum, max_spans=span_limit, max_grains=grain_limit)
     if not contours:
         raise ValueError("没有符合条件的颗粒。请调整灰度、目标明暗或最小面积。原有轮廓已保留。")
     return contours
 
 
-def _filter_regions(pixels, config, automatic):
-    """Bound retained runs and outlines without truncating by scan order.
-
-    For automatic discovery only, evict entire area classes, smallest first.
-    The cutoff is monotone. No equal-area objects straddling it are split.
-    """
-    minimum = config.min_area_px
-    by_area, sizes = {}, []
-    kept = spans = eligible = 0
-    for runs in _completed_components(pixels, config.max_spans):
-        area = sum(right - left for _, left, right in runs)
-        if area < config.min_area_px or (config.max_area_px is not None and area > config.max_area_px):
-            continue
-        eligible += 1
-        if area < minimum:
-            continue
-        if area not in by_area:
-            heapq.heappush(sizes, area)
-            by_area[area] = []
-        by_area[area].append(runs)
-        kept += 1
-        spans += len(runs)
-        while kept > config.max_grains or spans > config.max_spans:
-            if not automatic:
-                raise ValueError("超出分割容量。请提高最小面积、增加去噪或缩小分析区。未更改手动参数。")
-            smallest = heapq.heappop(sizes)
-            removed = by_area.pop(smallest)
-            minimum = smallest + 1
-            kept -= len(removed)
-            spans -= sum(map(len, removed))
-    regions = [runs for group in by_area.values() for runs in group]
-    if not regions:
-        if eligible:
-            raise ValueError("同等大小的候选过多。请圈定较小分析区或按明暗或颜色分割。")
-        raise ValueError("没有符合条件的颗粒。请调整灰度、目标明暗或最小面积。原有轮廓已保留。")
-    for runs in regions:
-        runs.sort()
-    regions.sort(key=lambda runs: runs[0])
-    return regions, minimum, eligible - kept
-
-
 def segment_photo(image, roi, config=None, *, target=""):
+    report("检查分析区")
     allowed = review_roi_mask(*image.size, roi)
     automatic = config is None
     if automatic:
         config = automatic_config(image, allowed)
-    raw_spans = _threshold_roi(image, 0, 0, allowed, config, streaming=True)
-    regions, minimum, removed = _filter_regions(allowed, config, automatic)
-    del allowed
+    raw_spans = _threshold_roi(image, 0, 0, allowed, config, streaming=True, progress=report)
     category = {"bright": "亮颗粒", "dark": "暗颗粒", "warm": "暖色颗粒"}[config.method]
-    # Release each component's scanlines as its editable contour is built.
-    regions.reverse()
-    outlines = []
-    # Full resolution contours share a small set of exact pixel coordinates.
-    # Keep this pool local and bounded, independent of future images.
-    grid = tuple(map(float, range(max(image.size) + 1))) if max(image.size) <= 65536 else None
-    while regions:
-        outlines.append((target or category, _trace_spans(regions.pop(), 1.0, 1.0, grid=grid)))
+    outlines = trace_categories(((target or category, allowed),), config.min_area_px, config.max_area_px,
+                                span_limit=config.max_spans, grain_limit=config.max_grains)
     settings = {"source": "otsu" if automatic else "threshold", **asdict(config),
-                "raw_spans": raw_spans, "min_area_px": minimum}
-    if removed:
-        settings.update(initial_min_area_px=config.min_area_px, excluded_by_capacity=removed)
+                "raw_spans": raw_spans, "retained_count": len(outlines)}
     if target:
         settings["candidate_target"] = target
     return outlines, settings
@@ -171,6 +112,8 @@ def apply_segmentation(project, outlines, settings):
     updated = replace(project, grains=[], segmentation=settings,
                       options=replace(project.options, categories=(), confirmed_only=False,
                                       groups=tuple(r for r in project.options.groups if not r.ids)))
-    for category, polygon in outlines:
+    for index, (category, polygon) in enumerate(outlines):
+        if index % 2048 == 0:
+            report("分配颗粒编号", index, len(outlines) if hasattr(outlines, "__len__") else 0)
         updated.add_grain(polygon, confirmed=False, category=category)
     return updated

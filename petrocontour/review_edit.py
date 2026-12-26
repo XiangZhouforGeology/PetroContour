@@ -43,10 +43,139 @@ class ReviewEditMixin:
         self.review_button.setMenu(self.review_menu)
         layout.addWidget(self.review_button)
 
+    def _grain_position(self, key):
+        if self.project is None or key is None:
+            return None
+        grains = self.project.grains
+        i = getattr(self, "_review_positions", {}).get(key)
+        if i is not None and i < len(grains) and grains[i].id == key:
+            return i
+        return next((i for i, g in enumerate(grains) if g.id == key), None)
+
     def _review_grain(self):
-        if self.project is not None:
-            return next((g for g in self.project.grains if g.id == self.selection), None)
-        return None
+        i = self._grain_position(self.selection)
+        return self.project.grains[i] if i is not None else None
+
+    def _revise_collection(self):
+        """Handle small structural edits against the last fully displayed scene."""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor
+        from .project_output import colors_for
+        from .review_delta import update_collection
+
+        p = self.project
+        before = self._displayed_grains
+        if (not self.analysis or not self._measured or self.update_timer.isActive() or len(before) < 512
+                or abs(len(before)-len(p.grains)) > 64 or not self.canvas._previews
+                or len(self._review_positions) != len(before) or self._review_positions is not self.canvas._index.rank):
+            return False
+        rank = self._review_positions
+        updated = {g.id: i for i, g in enumerate(p.grains)}
+        if len(updated) != len(p.grains):
+            return False
+        new = {g.id: g for g in p.grains if g.id not in rank or before[rank[g.id]] is not g}
+        old = {g.id: g for g in before if g.id not in updated or g.id in new}
+        if not 0 < len(new)+len(old) <= 64:
+            return False
+        # Keep stacking order and palette stable for every unaffected object.
+        if ([g.id for g in before if g.id not in old] != [g.id for g in p.grains if g.id not in new]):
+            return False
+        old_palette, palette = colors_for(before), colors_for(p.grains)
+        if any(k in palette and palette[k] != color for k, color in old_palette.items()):
+            return False
+        if self._scene_context != (p.roi, p.calibration, p.calibration_line):
+            return False
+
+        def neighbors(x0, y0, x1, y1):
+            rect = QRectF(x0, y0, x1-x0, y1-y0)
+            for key in self.canvas._index.query(rect):
+                if self.canvas._grains[key].bounds.intersects(rect):
+                    yield before[rank[key]]
+
+        result = update_collection(self._review_cache, p.grains, rank, updated, old, new, self.photo.image.size,
+                                   p.roi, p.calibration, self._measured, self.analysis, neighbors)
+        if result is None:
+            return False
+        for key in old:
+            self.histogram.revise(self._measured.measurements[rank[key]].equivalent_diameter, None)
+        self._measured, self.analysis = result
+        for key in new:
+            self.histogram.revise(None, self._measured.measurements[updated[key]].equivalent_diameter)
+        self._displayed_grains = tuple(p.grains)
+        self._last_result = None
+        colors = self.canvas._colors.copy()
+        for key in old.keys()-new.keys():
+            del colors[key]
+        for key, g in new.items():
+            colors[key] = QColor(palette[g.category])
+        self.canvas.revise_collection(old, new, updated, colors)
+        self._review_positions = updated
+        if self.selection not in updated:
+            self.selection = None
+        self._sync_area_scope()
+        self._refresh_summary((None, None))
+        self._render_table(prepared=self._splice_review_rows(old, new, rank, updated))
+        self._sync_history_controls()
+        self._update_result_state()
+        return True
+
+    def _revise_one(self, position, before):
+        from bisect import bisect_left
+        from PySide6.QtCore import QRectF
+        from .review_delta import update_one
+
+        if self.update_timer.isActive() or not self._measured:
+            return False
+        p = self.project
+        after = p.grains[position]
+        if before.id != after.id or self._review_positions.get(after.id) != position:
+            return False
+        state = p.review_areas
+        if state.regions:
+            def owner(grain):
+                x, y = zip(*grain.polygon.exterior_points)
+                center = (min(x)+max(x))/2, (min(y)+max(y))/2
+                return next(k for k, ids in state.partition({grain.id: center}).items() if ids)
+
+            group = owner(before)
+            if before.polygon is not after.polygon and owner(after) != group:
+                return False  # Membership changed, including possibly the active selection.
+
+        def neighbors(x0, y0, x1, y1):
+            rect = QRectF(x0, y0, x1-x0, y1-y0)
+            for key in self.canvas._index.query(rect):
+                if self.canvas._grains[key].bounds.intersects(rect):
+                    yield p.grains[self._review_positions[key]]
+
+        result = update_one(self._review_cache, p.grains, position, before, self.photo.image.size, p.roi,
+                            p.calibration, self._measured, self.analysis, neighbors)
+        if result is None:
+            return False
+        diameter = self._measured.measurements[position].equivalent_diameter
+        self._measured, self.analysis = result
+        self._displayed_grains = tuple(p.grains)
+        self._last_result = None
+        self.canvas.revise_grain(after)
+        if state.regions and before.confirmed != after.confirmed:
+            queue = self._area_pending[group]
+            i = bisect_left(queue, position, key=self._review_positions.__getitem__)
+            if after.confirmed:
+                queue.pop(i)
+            else:
+                queue.insert(i, after.id)
+            self.canvas._areas = [
+                (k, path, total-len(self._area_pending[k]), total)
+                for k, path, _, total in self.canvas._areas]
+            self._render_area_controls()
+        self._refresh_summary((diameter, self._measured.measurements[position].equivalent_diameter))
+        self._patch_review_row(position, same_geometry=before.polygon is after.polygon)
+        if self.canvas._selected != self.selection:
+            self._select_review_row(self.selection)
+        self.canvas.set_selected(self.selection, self._selected_review_ids())
+        self._refresh_details()
+        self._sync_history_controls()
+        self._update_result_state()
+        return True
 
     def _sync_review_edit_menu(self):
         grain = self._review_grain()
